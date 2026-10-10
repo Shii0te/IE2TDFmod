@@ -60,14 +60,18 @@ Valeurs mesurées pour 4 personnages connus :
 
 | Valeur | Poste affiché |
 |--------|--------------|
-| `0x20` | GK — Gardien |
-| `0x40` | DF — Défenseur |
-| `0x10` | MF — Milieu (non testé, logique bitmask) |
-| `0x80` | ATT — Attaquant |
+| Valeur haute | Poste | Exemple |
+|-------------|-------|---------|
+| `0x2x` | GK — Gardien | Mark Evans = `0x20` |
+| `0x4x` | DF — Défenseur | Nathan Swift = `0x40`, Jack = `0x40` |
+| `0x6x` | MF — Milieu | |
+| `0x8x` | ATT — Attaquant | Axel Blaze = `0x80` |
 
-Encodage bitmask (puissances de 2) : bit4=MF, bit5=GK, bit6=DF, bit7=ATT.
+Le demi-octet bas (`x0` à `x5`) encode probablement les positions secondaires ou le profil de croissance. Utiliser `0x20`, `0x40`, `0x60`, `0x80` pour un profil de base.
 
-**Confirmation en jeu** : Axel Blaze stats+0x15 changé de `0x80` (ATT) → `0x20` (GK) → index affiche "Gardien (Gk)".
+**Confirmations en jeu** :
+- `0x80` → `0x20` (Axel ATT→GK) : affiche "Gardien (Gk)" ✓
+- `0x60` (MF) : affiche "Milieu (Mil)" ✓
 
 ### Champ ÉLÉMENT (stats+0x1A)
 
