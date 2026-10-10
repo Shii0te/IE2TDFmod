@@ -6,27 +6,25 @@
 |---------|--------|---------|--------------|------|
 | `data_iz/logic/fr/unitbase.dat` | 230 400 | 2 400 | 96 (0x60) | Nom + métadonnées par perso |
 | `data_iz/logic/fr/unitstat.dat` | 192 000 | 2 400 | 80 (0x50) | Stats numériques |
-| `data_iz/logic/fr/unitbase.STR` | 307 200 | 2 400 | 128 (0x80) | Texte long (descriptions ?) |
+| `data_iz/logic/fr/unitbase.STR` | 307 200 | 2 400 | 128 (0x80) | Texte long (descriptions) |
 | `data_iz/logic/fr/usearch.dat`  | 134 400 | 2 400 | 56 (0x38)  | Index de recrutement/scouting |
 
-Même chose dans `logic01/fr/` : copies identiques (probablement la "partie 2" du jeu).
+Même chose dans `logic01/fr/` : copies identiques (partie 2 du jeu). **Les deux copies doivent être modifiées ensemble.**
 
 ---
 
 ## PlayerID et indexation
 
-Règle d'indexation : **les fichiers unitbase.dat, unitstat.dat et unitbase.STR utilisent tous l'offset `(PlayerID + 1) * taille_entrée`**. L'entrée 0 est réservée (nulle dans unitstat.dat, non-nulle dans unitbase.dat — contenu indéterminé).
+Règle d'indexation : **les fichiers unitbase.dat, unitstat.dat et unitbase.STR utilisent tous l'offset `(PlayerID + 1) * taille_entrée`**. L'entrée 0 est réservée (nulle dans unitstat.dat).
 
-Exemples confirmés :
+| PlayerID | Entrée (idx) | Nom (version FR) | Poste | Élément |
+|----------|-------------|------------------|-------|---------|
+| 0 | 1 | Mark Evans | GK | Terre |
+| 1 | 2 | Nathan Swift | DF | Vent |
+| 2 | 3 | Jack Wallside | DF | Terre |
+| 9 | 10 | Axel Blaze | ATT | Feu |
 
-| PlayerID | Entrée (idx) | Nom (version FR) |
-|----------|-------------|------------------|
-| 0 | 1 | Mark Evans |
-| 1 | 2 | Nathan Swift |
-| 2 | 3 | Jack Wallside |
-| 9 | 10 | Axel Blaze |
-
-Le fichier `usearch.dat` utilise **un ordre différent** (tri alphabétique ou par ID de recrutement). Il contient un champ à l'offset +0x2A (u16 LE) qui vaut `(PlayerID + 1)`, servant de référence croisée vers les autres fichiers.
+Le fichier `usearch.dat` utilise **un ordre différent**. Il contient un champ à l'offset +0x2A (u16 LE) qui vaut `(PlayerID + 1)`, servant de référence croisée vers les autres fichiers.
 
 ---
 
@@ -36,37 +34,67 @@ Le fichier `usearch.dat` utilise **un ordre différent** (tri alphabétique ou p
 Offset  Taille  Description
 0x00    32      Nom complet en français (ASCII, null-terminated)
 0x20    32      Nom court en français (ASCII, null-terminated)
-0x40    32      Données (position, élément, équipe, etc.)
+0x40    32      Bloc données (position, élément, équipe, etc.)
 ```
 
-Champ 0x40, octets connus (hypothèses à confirmer dans l'émulateur) :
+### Bloc données (offset 0x40, 32 octets)
 
-| Offset dans entrée | Valeur observée (Axel/Mark) | Hypothèse |
-|--------------------|----------------------------|-----------|
-| +0x40 | 02 / 06 | Position (02=FW, 06=GK ?) |
-| +0x41 | 01 / 01 | Élément (01=feu ?) |
-| +0x42 | 0A / 5A | Stat de base |
+Valeurs mesurées pour 4 personnages connus :
 
-> **NON CONFIRMÉ** — tester en modifiant une seule valeur et en recompilant la ROM.
+```
+          Mark(GK) Nathan(DF) Jack(DF) Axel(ATT)
++0x00       06       02        03       02       (varie, lié au PlayerID)
++0x01       01       01        01       01
++0x02       01       02        03       0A       (= PlayerID+1)
++0x07       00       01        00       00
++0x0C       00       01        00       00
++0x0E       00       00        00       01
++0x13       0E       0E        0D       0E
++0x14       00       00        01       00
++0x15       20       40        40       80       ← POSITION (confirmé en jeu)
++0x1A       04       01        04       03       ← ÉLÉMENT (5 valeurs)
++0x1F       01       02        03       0A       (= PlayerID+1)
+```
+
+### Champ POSITION (unitbase.dat entry offset +0x55 = stats+0x15) — CONFIRMÉ
+
+| Valeur | Poste affiché |
+|--------|--------------|
+| `0x20` | GK — Gardien |
+| `0x40` | DF — Défenseur |
+| `0x10` | MF — Milieu (non testé, logique bitmask) |
+| `0x80` | ATT — Attaquant |
+
+Encodage bitmask (puissances de 2) : bit4=MF, bit5=GK, bit6=DF, bit7=ATT.
+
+**Confirmation en jeu** : Axel Blaze stats+0x15 changé de `0x80` (ATT) → `0x20` (GK) → index affiche "Gardien (Gk)".
+
+### Champ ÉLÉMENT (stats+0x1A)
+
+| Valeur | Élément |
+|--------|---------|
+| `0x01` | Vent (Nathan) |
+| `0x03` | Feu (Axel) |
+| `0x04` | Terre (Mark, Jack) |
+| `0x02`, `0x05` | Autres éléments (non identifiés) |
 
 ---
 
 ## Structure de `unitstat.dat` (80 octets/entrée)
 
-Entrée 0 : toute à zéro (réservée). Premières valeurs de l'entrée 1 (Mark Evans) :
+Entrée 0 : toute à zéro (réservée). Valeurs mesurées pour 4 personnages :
 
 ```
-Offset  Type    Valeur  Hypothèse
-0x00    u16 LE  37      FP (Force physique) ?
-0x02    u16 LE  191     TP (Points de technique) ?
-0x04    u32     1       Élément ?
-0x08    u16     41      ?
-0x0A    u16     184     ?
+Offset  Mark(GK)  Nathan(DF)  Jack(DF)  Axel(ATT)  Hypothèse
++0x00   0x25      0x40        0x27      0x31        FP courant ?
++0x02   0xBF      0xA9        0xCE      0xC8        FP max ?
++0x04   0x05      0x04        0x04      0x01        Élément (autre encodage)
++0x08   0x29      0x4A        0x3F      0x3F        TP courant ?
++0x0A   0xB8      0x9C        0xA5      0xB0        TP max ?
++0x0C   0x01      0x04        0x01      0x01        ?
 ```
 
-Source originale de la formule `(PlayerID + 1) * 0x50` : thread GBAtemp
-"Inazuma Eleven 2 (EN) - Romhacking for Creativity"
-https://gbatemp.net/threads/inazuma-eleven-2-en-romhacking-for-creativity.569921/
+Note : unitstat.dat byte +0x04 a 5 valeurs non-nulles et encode probablement l'élément dans un encodage différent (Mark=05, Nathan=04, Jack=04, Axel=01).
 
 ---
 
@@ -74,41 +102,44 @@ https://gbatemp.net/threads/inazuma-eleven-2-en-romhacking-for-creativity.569921
 
 ```
 Offset  Taille  Description
-0x00    16      Nom court (ASCII, null-padded). Parfois 3 bytes custom-encoding + null ("???")
+0x00    16      Nom court (ASCII, null-padded)
 0x10    16      Nom complet (ASCII, null-padded)
 0x20    8       Inconnu (souvent zéro)
-0x28    2       ? (valeur variable, ex : 3 pour Axel)
+0x28    2       Élément (u16 LE, même encodage que unitbase.dat +0x1A)
 0x2A    2       (PlayerID + 1) → référence croisée vers unitbase/unitstat
-0x2C    2       Prix de recrutement ?
+0x2C    2       ? (FF pour Mark et Jack, E7/FF pour les autres)
+0x2D    1       ? (01 pour Mark, variable)
 0x2E    2       ?
 0x30    4       ?
-0x34    4       Checksum ou pointeur ?
+0x34    4       Timestamp ou identifiant ?
 ```
 
 Entrées notables confirmées :
 
-| Entrée usearch | Nom complet | (PlayerID+1) at 0x2A | PlayerID |
-|---------------|-------------|---------------------|---------|
-| 8 | Axel en capuche | ? | ? |
-| 101 | Axel Blaze | 10 | 9 |
-| 1145 | Mark Evans | ? (à vérifier) | 0 (hypothèse) |
+| Entrée usearch | Nom complet | (PlayerID+1) at 0x2A |
+|---------------|-------------|---------------------|
+| 101 | Axel Blaze | 10 |
+| 968 | Jack Wallside | 3 |
+| 1145 | Mark Evans | 1 |
+| 1260 | Nathan Swift | 2 |
 
 ---
 
-## Fichiers STR (tables de chaînes)
+## Fichiers STR
 
-Format observé : entrées de taille fixe (unitbase.STR = 0x80 bytes/entrée). Contenu supposé : descriptions, noms de techniques, textes d'aide. À approfondir.
+Format : entrées de taille fixe (unitbase.STR = 0x80 bytes/entrée). Contenu : descriptions texte des personnages en français.
 
-Autres STR confirmés :
-- `command.STR` : noms des coups/techniques (japonais + français en alternance)
-- `item.STR` : descriptions d'objets en français
-- `sp_binder.STR` : descriptions des capacités spéciales en français
-- `rpgtitle.STR` : titres RPG des personnages en français
+Autres STR :
+- `command.STR` : noms des coups/techniques
+- `item.STR` : descriptions d'objets
+- `sp_binder.STR` : descriptions des capacités spéciales
+- `rpgtitle.STR` : titres RPG des personnages
 
 ---
 
-## Prochaine étape proposée
+## Prochaine étape
 
-1. **Confirmer les champs de position et d'élément** dans `unitbase.dat[0x40]` : modifier la valeur de position d'un perso (ex: changer Axel en GK = 06), reconstruire la ROM, tester dans l'émulateur.
-2. **Décoder les champs numériques de `unitstat.dat`** : comparer plusieurs persos connus (FP, TP, Kick, Body, Control) avec les valeurs dans la base communautaire.
-3. Seulement ensuite : ajouter un perso (agrandir la table à 2401 entrées, patcher la limite dans le code ARM9).
+- [ ] Confirmer MF = `0x10` (tester un milieu de terrain)
+- [ ] Decoder les stats de unitstat.dat (Frappe, Puissance, Précision, Défense, Vitesse, Endurance, Hargne) en comparant avec valeurs affichées en jeu
+- [ ] Ajouter un nouveau personnage (entrée 2401) avec structure complète
+- [ ] Patcher la limite de table dans ARM9 si nécessaire
