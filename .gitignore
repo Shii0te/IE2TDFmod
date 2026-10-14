@@ -1,6 +1,7 @@
 ﻿rom/original/
 rom/build/
 rom/extracted/
+rom/export/
 *.nds
 search_*.txt
 __pycache__/
