@@ -6,8 +6,8 @@ ROM (rom/extracted) :
   unitno.dat[NEW_INDEX]    : NEW_ID (table index -> ID, u16)
   uschool.dat[NEW_INDEX]   : ecole du template (1 octet)
   evet/eve .pkh+.pkb       : blocs texte + script du template copies sous la cle du nouveau joueur
-  team.pkh+.pkb            : equipe de defi du template copiee avec le nouveau joueur a la place du template ;
-                             les appels de match du script eve copie pointent vers cette equipe
+  team.pkb                 : le nouveau joueur est ajoute dans un emplacement vide de l'equipe de defi du template
+                             (le jeu prend les joueurs du defi dans l'equipe 101-270 qui contient le joueur recrute)
   unitstat.dat[NEW_INDEX]  : stats du template (logic/fr et logic01/fr)
   unitbase.STR[NEW_INDEX]  : description
   usearch.dat[USEARCH_SLOT]: entree de recherche reutilisee, pointe vers NEW_ID
@@ -15,7 +15,9 @@ Save (copie) :
   bit A (0x0600) de NEW_INDEX a 1 + CRC recalcules -> SAVE_OUT
 
 Usage:
-  python tools/add_character.py           -> applique
+  python tools/add_character.py           -> applique ; le joueur rejoint l'equipe de defi du template (confirme en jeu)
+  python tools/add_character.py --team=N  -> experimental : nouvelle equipe sous la cle N (271 = defi lance mais
+                                             le joueur n'y figure pas ; 619/700 = match au lieu d'un defi)
   python tools/add_character.py --restore -> remet les fichiers touches comme dans la ROM originale
 """
 import struct
@@ -61,7 +63,6 @@ FILES = [
 ]
 TEAM_RECORD = 320
 TEMPLATE_TEAM_KEY = 127 # equipe de defi d'Olly (Kickers Eclairs)
-NEW_TEAM_KEY = 700      # > derniere cle d'equipe (637) : team.pkh est trie
 MATCH_PATTERN = bytes.fromhex("0c200301" "11010000")   # enregistrement 'lancer le match' ; la cle d'equipe suit sur 4 octets
 PK_ARCHIVES = ["data_iz/script/fr/evet", "data_iz/script/fr/eve"]   # textes / scripts de scene par joueur
 UB, US, STR, SR = 96, 80, 128, 56
@@ -89,8 +90,8 @@ def add_team(template_team_key, new_team_key, old_id, new_id):
     pkb = load("data_iz/logic/fr/team.pkb")
     n = struct.unpack_from("<H", pkh, 0x16)[0]
     keys = [struct.unpack_from("<I", pkh, 0x30 + 4*i)[0] for i in range(n)]
-    if new_team_key in keys or new_team_key < keys[-1]:
-        sys.exit("Cle d'equipe invalide (deja presente ou pas superieure a la derniere).")
+    if new_team_key in keys or new_team_key > keys[-1]:
+        sys.exit("Cle d'equipe invalide : doit etre libre et dans la plage des cles existantes.")
     r = keys.index(template_team_key)
     rec = bytearray(pkb[r*TEAM_RECORD:(r+1)*TEAM_RECORD])
     struct.pack_into("<H", rec, 32, new_team_key)           # numero de l'equipe, repete dans l'enregistrement
@@ -98,12 +99,27 @@ def add_team(template_team_key, new_team_key, old_id, new_id):
     if len(slots) != 1:
         sys.exit(f"ID {old_id} trouve {len(slots)} fois dans l'equipe {template_team_key}.")
     struct.pack_into("<H", rec, slots[0], new_id)
-    pkb += rec
-    pkh[0x30 + 4*n:0x30 + 4*n + 4] = struct.pack("<I", new_team_key)
+    pos = sum(1 for k in keys if k < new_team_key)          # insertion a la place triee (pkh et pkb dans le meme ordre)
+    pkb[pos*TEAM_RECORD:pos*TEAM_RECORD] = rec
+    keys.insert(pos, new_team_key)
+    pkh[0x30:0x30 + 4*(n+1)] = b"".join(struct.pack("<I", k) for k in keys)
     pkh[0x30 + 4*(n+1):0x30 + 4*(n+1) + 12] = b"\xff" * 12
     struct.pack_into("<H", pkh, 0x16, n + 1)
     struct.pack_into("<H", pkh, 0x10, len(pkh))
     save("data_iz/logic/fr/team.pkh", pkh)
+    save("data_iz/logic/fr/team.pkb", pkb)
+
+
+def join_team(team_key, new_id):
+    """Ajoute new_id dans le premier emplacement vide (ID 0) de l'equipe team_key."""
+    pkh = load("data_iz/logic/fr/team.pkh")
+    pkb = load("data_iz/logic/fr/team.pkb")
+    n = struct.unpack_from("<H", pkh, 0x16)[0]
+    keys = [struct.unpack_from("<I", pkh, 0x30 + 4*i)[0] for i in range(n)]
+    base = keys.index(team_key) * TEAM_RECORD
+    slot = next(i for i in range(64, TEAM_RECORD - 7, 8) if struct.unpack_from("<H", pkb, base + i)[0] == 0)
+    struct.pack_into("<H", pkb, base + slot, new_id)
+    print(f"  ID {new_id} ajoute a l'equipe {team_key}, emplacement {(slot - 64)//8 + 1}")
     save("data_iz/logic/fr/team.pkb", pkb)
 
 
@@ -161,7 +177,7 @@ def restore():
         print(f"  restaure {p}")
 
 
-def apply():
+def apply(team_mode):
     ub = load(FILES[0])
     ids = [int.from_bytes(ub[k*UB+0x42:k*UB+0x44], "little") for k in range(len(ub)//UB)]
     if ids[NEW_INDEX]:
@@ -208,10 +224,15 @@ def apply():
 
     tmpl_id = ids[TEMPLATE_INDEX]
     tmpl_key = SEARCH_KEY_BASE + tmpl_id
-    add_team(TEMPLATE_TEAM_KEY, NEW_TEAM_KEY, tmpl_id, NEW_ID)
     add_pk_block(PK_ARCHIVES[0], tmpl_key, SEARCH_KEY_BASE + NEW_ID)
-    add_pk_block(PK_ARCHIVES[1], tmpl_key, SEARCH_KEY_BASE + NEW_ID,
-                 transform=lambda d: point_matches_to_team(d, TEMPLATE_TEAM_KEY, NEW_TEAM_KEY))
+    if team_mode == "join":
+        join_team(TEMPLATE_TEAM_KEY, NEW_ID)
+        add_pk_block(PK_ARCHIVES[1], tmpl_key, SEARCH_KEY_BASE + NEW_ID)
+    else:
+        new_key = int(team_mode)
+        add_team(TEMPLATE_TEAM_KEY, new_key, tmpl_id, NEW_ID)
+        add_pk_block(PK_ARCHIVES[1], tmpl_key, SEARCH_KEY_BASE + NEW_ID,
+                     transform=lambda d: point_matches_to_team(d, TEMPLATE_TEAM_KEY, new_key))
 
     sav = bytearray(SAVE_SRC.read_bytes())
     if not crc_ok(sav):
@@ -227,5 +248,6 @@ if __name__ == "__main__":
     if "--restore" in sys.argv:
         restore()
     else:
-        apply()
+        mode = next((a.split("=", 1)[1] for a in sys.argv if a.startswith("--team=")), "join")
+        apply(mode)
         print(f"\n'{NEW_FULL_NAME}' : index {NEW_INDEX}, ID {NEW_ID}, usearch[{USEARCH_SLOT}]. Lance build_rom.py.")

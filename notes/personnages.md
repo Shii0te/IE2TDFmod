@@ -165,7 +165,13 @@ Format différent des archives de scripts : `team.pkh` = en-tête de 0x30 octets
 
 Enregistrement : +0x00 nom de l'équipe (32 o), +0x20 u16 clé de l'équipe (répétée), puis à partir de +0x40 des emplacements de 8 octets `(ID joueur u16, n° u8, n° u8, 4 octets nuls)`. L'équipe 127 « Kickers Éclairs » (défi d'Olly) contient les IDs 902, **979**, 904-909.
 
-Le script de scène (`eve.pkb`) lance le défi avec l'enregistrement `0c 20 03 01 11 01 00 00` suivi de la **clé d'équipe sur 4 octets** (2 occurrences chez Olly, chez 947 joueurs sur 1 587). `add_character.py` crée l'équipe 700 (copie de 127 avec Luca à la place d'Olly) et redirige ces deux appels.
+Le script de scène (`eve.pkb`) lance le défi avec l'enregistrement `0c 20 03 01 11 01 00 00` suivi de la **clé d'équipe sur 4 octets** (2 occurrences chez Olly, chez 947 joueurs sur 1 587). **Défi ou match ?** Les 115 équipes lancées par les scripts de recrutement ont toutes une clé entre **101 et 270** (toutes occupées). En jeu, rediriger vers une copie de l'équipe 127 sous la clé 700 ou 619 lance un **match** au lieu d'un **défi** (la clé 700 fait aussi planter le jeu). Le type est donc probablement déduit de la plage de la clé.
+
+**Résultats en jeu (2026-10-14)** :
+- Nouvelle équipe clé 271 contenant Luca : un **défi** se lance, mais Luca **n'est pas** parmi les 4 joueurs.
+- Luca ajouté dans un emplacement vide (le 9e) de l'équipe 127 : **défi** lancé **et Luca y joue**. ✓
+
+Hypothèse cohérente avec les deux : le jeu choisit les joueurs du défi dans l'équipe de la plage 101-270 qui contient le joueur recruté, pas (seulement) dans l'équipe passée par le script. Méthode retenue : ajouter le nouveau joueur dans un emplacement vide d'une équipe de défi existante (mode par défaut de `add_character.py`).
 
 ## Fichiers STR
 
