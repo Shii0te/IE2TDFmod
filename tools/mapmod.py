@@ -5,6 +5,7 @@ Usage:
   python tools/mapmod.py tint <nom_map|K>   -> inverse rouge/bleu des palettes de textures (test visuel)
   python tools/mapmod.py restore            -> remet mr_nsbtx comme dans la ROM originale
   python tools/mapmod.py exit <map> <id_enreg> <map_dest>  -> redirige une sortie (table de noms de mr_mbld, meme longueur de nom)
+  python tools/mapmod.py spawn <map> <id_enreg> <x> <y> <z> -> point d'arrivee (dans la map de destination) d'un objet de sortie 0x4027
 Puis : python tools/build_rom.py rom/extracted rom/build/test_map.nds
 """
 import re
@@ -108,6 +109,25 @@ def redirect_exit(src: str, rec_id: int, dest: str):
     sys.exit("entree introuvable")
 
 
+def set_spawn(src: str, rec_id: int, xyz):
+    """Champs f11..f13 d'un enregistrement 0x4027 = position d'arrivee dans la map de destination (code overlay 0, 021062c8)."""
+    d = bytearray(get_block(MBLD, map_key(src)))
+    o = 0x20
+    while o + 8 <= len(d):
+        rid, ln = struct.unpack_from("<HH", d, o)
+        if ln < 8:
+            break
+        if rid == rec_id and struct.unpack_from("<H", d, o + 4)[0] == 0x4027:
+            base = o + 8 + 4 * (((d[o + 6] + 7) >> 3) + 11)
+            old = struct.unpack_from("<3i", d, base)
+            struct.pack_into("<3i", d, base, *xyz)
+            print(f"  {src} enreg. {rec_id} : arrivee {old} -> {tuple(xyz)}")
+            replace_block(MBLD, map_key(src), bytes(d), compress=False)
+            return
+        o += ln
+    sys.exit("enregistrement 0x4027 introuvable")
+
+
 if __name__ == "__main__":
     cmd = sys.argv[1]
     if cmd == "restore":
@@ -117,10 +137,13 @@ if __name__ == "__main__":
         K = int(arg) if arg.isdigit() else map_key(arg)
         replace_block(NSBTX, K, tint_btx0(get_block(NSBTX, K)))
         print(f"  textures de la map {arg} (K={K}) modifiees")
+    elif cmd == "spawn":
+        set_spawn(sys.argv[2], int(sys.argv[3]), [int(a) for a in sys.argv[4:7]])
     elif cmd == "exit":
         redirect_exit(sys.argv[2], int(sys.argv[3]), sys.argv[4])
     else:
         sys.exit(__doc__)
+
 
 
 
