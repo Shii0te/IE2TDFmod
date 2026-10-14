@@ -137,6 +137,10 @@ Entrées notables confirmées :
 
 ---
 
+### Ordre de l'index des joueurs
+
+L'index affiche `usearch.dat` **dans l'ordre du fichier**, trié par nom court (`+0x00`, insensible à la casse). Les entrées 0 à 27 sont spéciales (ombres, mystérieux, « ??? ») et hors tri. Déplacer une entrée (et décaler ses voisines) ne casse rien : vérifié en jeu sur 15 entrées décalées (index, « NOUV. », Hillman, recrutement). Le jeu ne repère donc pas les entrées de `usearch` par leur numéro.
+
 ### Champs de recrutement de `usearch.dat` (lus par la routine de recherche, overlay 0 vers 0x02117CAC)
 
 | Offset | Rôle (déduit du code, à confirmer en jeu) |
