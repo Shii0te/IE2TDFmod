@@ -1,193 +1,128 @@
 """
-Ajoute un nouveau personnage dans un slot fantome (unitstat null).
+Ajoute un nouveau personnage dans un slot libre (ID = 0) et le rend recrutable.
 
-Slot choisi : PlayerID 2280 (entry 2281)
-  - unitbase.dat[2281] : nom japonais -> remplace par nom FR
-  - unitstat.dat[2281] : null -> copie stats d'un perso template
-  - unitbase.STR[2281] : description -> remplace par texte FR
-  - usearch.dat[9]     : "Joueur mysterieux" -> notre perso
-
-Les fichiers logic01/fr/ sont patche en meme temps.
+ROM (rom/extracted) :
+  unitbase.dat[NEW_INDEX]  : nom + bloc stats du template, ID (+0x42) = NEW_ID
+  unitno.dat[NEW_INDEX]    : NEW_ID (table index -> ID, u16)
+  unitstat.dat[NEW_INDEX]  : stats du template (logic/fr et logic01/fr)
+  unitbase.STR[NEW_INDEX]  : description
+  usearch.dat[USEARCH_SLOT]: entree de recherche reutilisee, pointe vers NEW_ID
+Save (copie) :
+  bit A (0x0600) de NEW_INDEX a 1 + CRC recalcules -> SAVE_OUT
 
 Usage:
-  python tools/add_character.py          -> applique
-  python tools/add_character.py --restore -> restaure (recopy backup)
+  python tools/add_character.py           -> applique
+  python tools/add_character.py --restore -> remet les fichiers touches comme dans la ROM originale
 """
-import sys, shutil
+import sys
 from pathlib import Path
 
-# ─── Configuration du nouveau personnage ──────────────────────────────────────
+import ndspy.rom
 
-NEW_FULL_NAME  = "Luca Storms"    # max 31 chars ASCII
-NEW_SHORT_NAME = "Luca"           # max 31 chars ASCII
-NEW_DESCRIPTION = "Un milieu offensif mystérieux venu du Nord."  # max 127 chars
+sys.path.insert(0, str(Path(__file__).parent))
+from patch_save_flags import SRC as SAVE_SRC, TABLES, crc_ok, fix_crcs
 
-POSITION = 0x60   # 0x20=GK, 0x40=DF, 0x60=MF, 0x80=ATT
-ELEMENT  = 0x03   # 0x01=Vent, 0x02=?, 0x03=Feu, 0x04=Terre, 0x05=?
+NEW_FULL_NAME = "Luca Storms"
+NEW_SHORT_NAME = "Luca"
+NEW_DESCRIPTION = "Un milieu offensif mysterieux\nvenu du Nord."
+ELEMENT = 0x03          # 01=Vent 03=Feu 04=Terre (unitbase +0x5A / usearch +0x28)
 
-# Perso template pour les stats (entry 10 = Axel Blaze)
-TEMPLATE_ENTRY = 10
+TEMPLATE_INDEX = 912    # Olly Gammy : MF recrutable, apparence reutilisee
+NEW_INDEX = 2064        # premier slot libre (ID = 0)
+NEW_ID = 2931           # > dernier ID (2930) : unitbase/unitno doivent rester tries par ID croissant
+USEARCH_SLOT = 292      # entree de recherche du PNJ "Chat" (jamais recherchable)
 
-# Slot cible
-TARGET_ENTRY  = 2281   # PlayerID+1
-TARGET_USEARCH = 9     # index dans usearch.dat
+SAVE_OUT = Path("saves/test_luca.sav")
 
-# ─── Constantes ───────────────────────────────────────────────────────────────
-
-DIRS = [
-    Path("rom/extracted/data/data_iz/logic/fr"),
-    Path("rom/extracted/data/data_iz/logic01/fr"),
+ROM_ORIG = Path("rom/original/jeu.nds")
+EXTRACTED = Path("rom/extracted/data")
+FILES = [
+    "data_iz/logic/fr/unitbase.dat",
+    "data_iz/logic/fr/unitstat.dat",
+    "data_iz/logic/fr/unitbase.STR",
+    "data_iz/logic/fr/usearch.dat",
+    "data_iz/logic01/fr/unitstat.dat",
+    "data_iz/logic/fr/unitno.dat",
 ]
-
-UB_SIZE  = 96
-US_SIZE  = 80
-SR_SIZE  = 56
-STR_SIZE = 128
-
-STATS_OFF = 64   # offset du bloc stats dans unitbase.dat
+UB, US, STR, SR = 96, 80, 128, 56
 
 
-def encode_str(s: str, size: int) -> bytes:
-    """Encode une chaine ASCII null-padded a la taille donnee."""
-    b = s.encode('ascii', errors='replace')
+def enc(s: str, size: int) -> bytes:
+    b = s.encode("ascii")
     if len(b) >= size:
-        b = b[:size-1]
-    return b + b'\x00' * (size - len(b))
+        raise ValueError(f"'{s}' trop long pour {size} octets")
+    return b + b"\0" * (size - len(b))
 
 
-def patch_unitbase(data: bytearray, restore: bool, orig_bytes: bytes | None):
-    off = TARGET_ENTRY * UB_SIZE
-    if restore:
-        if orig_bytes:
-            data[off:off+UB_SIZE] = orig_bytes
-        return bytes(data[off:off+UB_SIZE])  # retourne l'actuel comme sauvegarde
-
-    saved = bytes(data[off:off+UB_SIZE])
-
-    # Nom complet et court
-    data[off+0x00:off+0x20] = encode_str(NEW_FULL_NAME,  32)
-    data[off+0x20:off+0x40] = encode_str(NEW_SHORT_NAME, 32)
-
-    # Stats : on recopie d'abord du template, puis on ajuste position/element
-    tmpl_off = TEMPLATE_ENTRY * UB_SIZE
-    data[off+0x40:off+0x60] = data[tmpl_off+0x40:tmpl_off+0x60]
-
-    # Position (stats+0x15) et element (stats+0x1A)
-    data[off + STATS_OFF + 0x15] = POSITION
-    data[off + STATS_OFF + 0x1A] = ELEMENT
-
-    return saved
+def load(p):
+    return bytearray((EXTRACTED / p).read_bytes())
 
 
-def patch_unitstat(data: bytearray, restore: bool, orig_bytes: bytes | None):
-    off = TARGET_ENTRY * US_SIZE
-    if restore:
-        if orig_bytes:
-            data[off:off+US_SIZE] = orig_bytes
-        return bytes(data[off:off+US_SIZE])
-
-    saved = bytes(data[off:off+US_SIZE])
-    tmpl_off = TEMPLATE_ENTRY * US_SIZE
-    data[off:off+US_SIZE] = data[tmpl_off:tmpl_off+US_SIZE]
-    return saved
+def save(p, data):
+    (EXTRACTED / p).write_bytes(data)
+    print(f"  patche {p}")
 
 
-def patch_usearch(data: bytearray, restore: bool, orig_bytes: bytes | None):
-    off = TARGET_USEARCH * SR_SIZE
-    if restore:
-        if orig_bytes:
-            data[off:off+SR_SIZE] = orig_bytes
-        return bytes(data[off:off+SR_SIZE])
-
-    saved = bytes(data[off:off+SR_SIZE])
-
-    # Nom court (0x00, 16 bytes)
-    data[off+0x00:off+0x10] = encode_str(NEW_SHORT_NAME, 16)
-    # Nom complet (0x10, 16 bytes)
-    data[off+0x10:off+0x20] = encode_str(NEW_FULL_NAME,  16)
-    # Element (0x28, u16 LE)
-    data[off+0x28] = ELEMENT
-    data[off+0x29] = 0x00
-    # PlayerID+1 (0x2A, u16 LE) — inchange, pointe deja vers 2281
-
-    return saved
+def restore():
+    rom = ndspy.rom.NintendoDSRom.fromFile(str(ROM_ORIG))
+    for p in FILES:
+        (EXTRACTED / p).write_bytes(rom.getFileByName(p))
+        print(f"  restaure {p}")
 
 
-def patch_str(data: bytearray, restore: bool, orig_bytes: bytes | None):
-    off = TARGET_ENTRY * STR_SIZE
-    if restore:
-        if orig_bytes:
-            data[off:off+STR_SIZE] = orig_bytes
-        return bytes(data[off:off+STR_SIZE])
+def apply():
+    ub = load(FILES[0])
+    ids = [int.from_bytes(ub[k*UB+0x42:k*UB+0x44], "little") for k in range(len(ub)//UB)]
+    if ids[NEW_INDEX]:
+        sys.exit(f"Slot {NEW_INDEX} deja utilise (ID {ids[NEW_INDEX]}).")
+    if NEW_ID in ids:
+        sys.exit(f"ID {NEW_ID} deja utilise.")
 
-    saved = bytes(data[off:off+STR_SIZE])
-    data[off:off+STR_SIZE] = encode_str(NEW_DESCRIPTION, STR_SIZE)
-    return saved
+    o, t = NEW_INDEX*UB, TEMPLATE_INDEX*UB
+    ub[o:o+0x20] = enc(NEW_FULL_NAME, 32)
+    ub[o+0x20:o+0x40] = enc(NEW_SHORT_NAME, 32)
+    ub[o+0x40:o+0x60] = ub[t+0x40:t+0x60]
+    ub[o+0x42:o+0x44] = NEW_ID.to_bytes(2, "little")
+    ub[o+0x5A] = ELEMENT
+    save(FILES[0], ub)
 
+    no = load(FILES[5])   # table index -> ID utilisee par le jeu pour retrouver un perso
+    no[NEW_INDEX*2:NEW_INDEX*2+2] = NEW_ID.to_bytes(2, "little")
+    save(FILES[5], no)
 
-def main():
-    restore = "--restore" in sys.argv
-    backup_dir = Path("rom/extracted/.add_character_backup")
+    for p in (FILES[1], FILES[4]):
+        us = load(p)
+        us[NEW_INDEX*US:(NEW_INDEX+1)*US] = us[TEMPLATE_INDEX*US:(TEMPLATE_INDEX+1)*US]
+        save(p, us)
 
-    if restore:
-        if not backup_dir.exists():
-            print("Pas de backup trouve — rien a restaurer.")
-            return
-        print("Restauration depuis backup...")
-    else:
-        backup_dir.mkdir(exist_ok=True)
-        print(f"Ajout du personnage '{NEW_FULL_NAME}' (PlayerID {TARGET_ENTRY-1}, entry {TARGET_ENTRY})...")
+    st = load(FILES[2])
+    st[NEW_INDEX*STR:(NEW_INDEX+1)*STR] = enc(NEW_DESCRIPTION, STR)
+    save(FILES[2], st)
 
-    for logic_dir in DIRS:
-        tag = logic_dir.parent.name  # logic ou logic01
-        print(f"\n  [{tag}]")
+    sr = load(FILES[3])
+    tmpl_id = ids[TEMPLATE_INDEX]
+    ts = next(i for i in range(len(sr)//SR) if int.from_bytes(sr[i*SR+0x2A:i*SR+0x2C], "little") == tmpl_id)
+    o, t = USEARCH_SLOT*SR, ts*SR
+    sr[o:o+0x10] = enc(NEW_SHORT_NAME, 16)
+    sr[o+0x10:o+0x20] = enc(NEW_FULL_NAME, 16)
+    sr[o+0x20:o+0x34] = sr[t+0x20:t+0x34]          # flag + conditions du template
+    sr[o+0x28:o+0x2A] = ELEMENT.to_bytes(2, "little")
+    sr[o+0x2A:o+0x2C] = NEW_ID.to_bytes(2, "little")
+    save(FILES[3], sr)
 
-        for fname, size, patcher in [
-            ("unitbase.dat", UB_SIZE,  patch_unitbase),
-            ("unitstat.dat", US_SIZE,  patch_unitstat),
-            ("unitbase.STR", STR_SIZE, patch_str),
-        ]:
-            path = logic_dir / fname
-            if not path.exists():
-                print(f"    {fname}: ABSENT")
-                continue
-            bk_path = backup_dir / f"{tag}_{fname}"
-
-            data = bytearray(path.read_bytes())
-            if restore:
-                orig = bk_path.read_bytes() if bk_path.exists() else None
-                patcher(data, True, orig)
-            else:
-                orig = patcher(data, False, None)
-                bk_path.write_bytes(orig)
-
-            path.write_bytes(data)
-            action = "restaure" if restore else "patche"
-            print(f"    {fname}: {action}")
-
-        # usearch.dat (une seule copie dans logic/fr, pas dans logic01)
-        if "logic01" not in str(logic_dir):
-            path = logic_dir / "usearch.dat"
-            bk_path = backup_dir / f"{tag}_usearch.dat"
-            if path.exists():
-                data = bytearray(path.read_bytes())
-                if restore:
-                    orig = bk_path.read_bytes() if bk_path.exists() else None
-                    patch_usearch(data, True, orig)
-                else:
-                    orig = patch_usearch(data, False, None)
-                    bk_path.write_bytes(orig)
-                path.write_bytes(data)
-                action = "restaure" if restore else "patche"
-                print(f"    usearch.dat: {action}")
-
-    if restore:
-        shutil.rmtree(backup_dir)
-        print("\nBackup supprime. Restauration terminee.")
-    else:
-        print(f"\nPersonnage ajoute : '{NEW_FULL_NAME}' (MF/Feu) -> entry {TARGET_ENTRY}, usearch[{TARGET_USEARCH}]")
-        print("Lance build_rom.py puis cherche dans l'index ou le systeme de recrutement.")
+    sav = bytearray(SAVE_SRC.read_bytes())
+    if not crc_ok(sav):
+        sys.exit("Save source invalide.")
+    base = TABLES["A"]
+    sav[base + (NEW_INDEX >> 3)] |= 1 << (NEW_INDEX & 7)
+    fix_crcs(sav)
+    SAVE_OUT.write_bytes(sav)
+    print(f"  save de test : {SAVE_OUT} (bit A index {NEW_INDEX} = 1, CRC recalcules)")
 
 
 if __name__ == "__main__":
-    main()
+    if "--restore" in sys.argv:
+        restore()
+    else:
+        apply()
+        print(f"\n'{NEW_FULL_NAME}' : index {NEW_INDEX}, ID {NEW_ID}, usearch[{USEARCH_SLOT}]. Lance build_rom.py.")

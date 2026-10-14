@@ -1,3 +1,9 @@
 ﻿rom/original/
 rom/build/
+rom/extracted/
 *.nds
+search_*.txt
+__pycache__/
+*.pyc
+saves/
+*.sav

@@ -24,7 +24,15 @@ Règle d'indexation : **les fichiers unitbase.dat, unitstat.dat et unitbase.STR 
 | 2 | 3 | Jack Wallside | DF | Terre |
 | 9 | 10 | Axel Blaze | ATT | Feu |
 
-Le fichier `usearch.dat` utilise **un ordre différent**. Il contient un champ à l'offset +0x2A (u16 LE) qui vaut `(PlayerID + 1)`, servant de référence croisée vers les autres fichiers.
+**CORRECTION (vérifiée sur 1 855 personnages)** : chaque entrée unitbase porte un **ID personnage** en `+0x42` (u16 LE, = stats+0x02). L'ID n'est PAS l'index dans le fichier (ex. Gus Heeley = index 160, ID 193). Il coïncide avec l'index seulement pour les premiers persos (Mark, Nathan, Jack, Axel).
+
+- `usearch.dat +0x2A` référence cet **ID**, pas l'index.
+- **`data_iz/logic/fr/unitno.dat`** (4 800 o = 2 400 × u16) : table index → ID, identique à unitbase +0x42. Le jeu s'en sert pour retrouver un perso par son ID. Un nouveau perso doit y être ajouté, sinon il apparaît dans l'index avec un nom et des infos vides (vérifié en jeu).
+- unitbase / unitstat / unitbase.STR sont alignés par **index** (2 063 entrées ont un ID non nul et toutes ont un unitstat non nul au même index).
+- 337 index ont ID = 0 : slots réellement libres (nom = déchets, unitstat nul).
+- ID max observé : 2930.
+- Les « Joueur mystérieux » (usearch[9..16], ID 2281-2288) sont de vrais persos aux index 1473-1480, et non des slots fantômes.
+- `+0x44` et `+0x4A` correspondent aussi souvent à l'ID (1639 et 1787 sur 1855) : rôle inconnu (modèle ? portrait ?).
 
 ---
 
