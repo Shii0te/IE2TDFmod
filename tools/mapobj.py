@@ -231,6 +231,82 @@ def _good_quad(ring, P, U):
     return bool(np.abs(pred - uv[3]).max() <= 0.3)                 # 0,3 texel
 
 
+def build_mesh(ob, Minv, w, h, pos, uvs, orig_color):
+    """Objet OBJ -> (sommets en espace stocke, UV en texels, couleurs, polygones) ; sommets soudes par (position, UV, couleur)."""
+    stored, verts, uv_l, col_l = {}, [], [], []
+
+    def vertex(c):
+        pi_, ti_ = c
+        x, y, z, col = pos[pi_]
+        s = (Minv @ np.array([x, y, z, 1.0]))[:3]
+        sq = tuple(int(round(float(v) * 4096)) for v in s)
+        if any(abs(q) > 32767 for q in sq):
+            raise ValueError(f"sommet hors limites du modele ({x:.2f}, {y:.2f}, {z:.2f}) : au-dela de la portee de la DS")
+        u, v = uvs[ti_] if ti_ is not None else (0.0, 0.0)
+        uq = (int(round(u * w * 16)), int(round((1 - v) * h * 16)))
+        if col is not None:
+            colr = tuple(max(0, min(31, int(round(c * 31)))) for c in col)
+        else:
+            colr = orig_color.get((round(x * 512), round(y * 512), round(z * 512), uq), (31, 31, 31))
+        k = (sq, uq, colr)
+        if k not in stored:
+            stored[k] = len(verts)
+            verts.append(tuple(q / 4096 for q in sq))
+            uv_l.append((uq[0] / 16, uq[1] / 16))
+            col_l.append(colr)
+        return stored[k]
+    polys = [tuple(vertex(c) for c in poly) for poly in ob["polys"]]
+    return verts, uv_l, col_l, polys
+
+
+def add_pieces(m, objs, pos, uvs, used_objs, tex_dims, merge=True):
+    """Cree une piece pour chaque objet 'modele__nom' de l'OBJ sans piece correspondante.
+    Reutilise un materiau existant du modele (usemtl) ; la piece est dessinee avec la matrice commune des pieces."""
+    new = [o for o in objs if o.startswith(m.name + "__") and o not in used_objs and not o.startswith("collision__")]
+    if not new:
+        return 0, 0, 0
+    draws = bmd0scene.draw_list(m)
+    mats = {tuple(np.round(dr["matrix"].flatten(), 6)) for dr in draws}
+    if len(mats) != 1:
+        raise ValueError(f"{m.name} : modele a plusieurs matrices d'objet, creation de pieces non geree")
+    M = draws[0]["matrix"]
+    Minv = np.linalg.inv(M)
+    mat_idx = {mat.name: i for i, mat in enumerate(m.materials)}
+    rc = bytearray(m.render_cmds)
+    # le groupe de dessin se termine par 0x2B (echelle bas) suivi de 0x01 (fin) : on insere avant
+    assert rc[-2:] == bytes([0x2B, 0x01]), f"commandes de rendu inattendues : {rc.hex(' ')}"
+    total_polys = total_verts = created = 0
+    for oname in new:
+        ob = objs[oname]
+        if ob["material"] not in mat_idx:
+            print(f"  IGNORE {oname} : materiau '{ob['material']}' inexistant dans {m.name} "
+                  f"(materiaux disponibles : {list(mat_idx)[:4]}...)")
+            continue
+        if len(m.pieces) >= 255:
+            print(f"  IGNORE {oname} : trop de pieces (255 maximum)")
+            continue
+        mat = m.materials[mat_idx[ob["material"]]]
+        w, h = tex_dims.get(mat.texture, (max(1, mat.width), max(1, mat.height)))
+        verts, uv_l, col_l, polys = build_mesh(ob, Minv, w, h, pos, uvs, {})
+        if merge:
+            polys = merge_triangles(polys, verts, uv_l)
+        mesh = bmd0.Mesh(verts, uv_l, col_l, [(0, 0, 1)] * len(verts), [], polys)
+        pname = oname.split("__", 1)[1][:16] or f"piece{len(m.pieces)}"
+        while pname in [p.name for p in m.pieces]:
+            pname = (pname[:12] + f"_{len(m.pieces)}")[:16]
+        piece = bmd0.Piece(pname, gxenc.encode_mesh(mesh, with_color=True), m.pieces[0].unknown)
+        m.pieces.append(piece)
+        pi = len(m.pieces) - 1
+        rc[-2:-2] = bytes([0x04, mat_idx[ob["material"]], 0x05, pi])
+        used_objs.add(oname)
+        created += 1
+        total_polys += len(polys)
+        total_verts += _verts(piece)
+        print(f"  nouvelle piece {pname} ({len(polys)} polygones, materiau {ob['material']})")
+    m.render_cmds = bytes(rc)
+    return created, total_polys, total_verts
+
+
 def import_textures(name, btx, src_models, tex_dir: Path, Kd: int, tex_dims):
     """Lit les PNG modifies de tex_dir, re-encode ceux qui different de l'original, reecrit le BTX0 du clone.
     Renvoie (remplacements, renommages de palettes) ; met a jour tex_dims avec les nouvelles dimensions."""
@@ -326,33 +402,11 @@ def import_map(name: str, obj_path: Path, dest: str | None = None, merge=True):
                 print(f"  ATTENTION {oname} : materiau {ob['material']} != {mat.name} (le materiau d'origine est conserve)")
             w, h = tex_dims.get(mat.texture, (max(1, mat.width), max(1, mat.height)))
             Minv = np.linalg.inv(dr["matrix"])
-            stored = {}                                   # cle de sommet -> index dans le nouveau Mesh
-            verts, uv_l, col_l = [], [], []
             orig_color = {}
             W0 = piece_world(mesh0, dr["matrix"])
             for i, (x, y, z) in enumerate(W0):
                 orig_color[(round(x * 512), round(y * 512), round(z * 512), tuple(round(c * 16) for c in mesh0.uvs[i]))] = mesh0.colors[i]
-
-            def vertex(c):
-                pi_, ti_ = c
-                x, y, z, col = pos[pi_]
-                s = (Minv @ np.array([x, y, z, 1.0]))[:3]
-                sq = tuple(int(round(float(v) * 4096)) for v in s)
-                u, v = uvs[ti_] if ti_ is not None else (0.0, 0.0)
-                uq = (int(round(u * w * 16)), int(round((1 - v) * h * 16)))
-                ck = (round(x * 512), round(y * 512), round(z * 512), uq)
-                if col is not None:
-                    colr = tuple(max(0, min(31, int(round(c * 31)))) for c in col)
-                else:
-                    colr = orig_color.get(ck, (31, 31, 31))
-                k = (sq, uq, colr)
-                if k not in stored:
-                    stored[k] = len(verts)
-                    verts.append(tuple(q / 4096 for q in sq))
-                    uv_l.append((uq[0] / 16, uq[1] / 16))
-                    col_l.append(colr)
-                return stored[k]
-            polys = [tuple(vertex(c) for c in poly) for poly in ob["polys"]]
+            verts, uv_l, col_l, polys = build_mesh(ob, Minv, w, h, pos, uvs, orig_color)
             sig = lambda vs, us, ps: sorted(canonical([(tuple(int(round(c * 4096)) for c in vs[i]),
                                                          tuple(int(round(c * 16)) for c in us[i])) for i in p]) for p in ps)
             if sig(verts, uv_l, polys) == sig(mesh0.verts, mesh0.uvs, mesh0.polys):
@@ -370,6 +424,10 @@ def import_map(name: str, obj_path: Path, dest: str | None = None, merge=True):
             total_polys += len(polys)
             total_verts += _verts(piece)
         touched = apply_texture_changes(m, repl, renames)
+        created, cp, cv = add_pieces(m, objs, pos, uvs, used_objs, tex_dims, merge)
+        total_polys += cp
+        total_verts += cv
+        changed += created
         if changed == changed_before and not touched:      # rien de modifie : le bloc du clone reste identique a l'original
             continue
         tex_changed += touched
@@ -387,7 +445,7 @@ def import_map(name: str, obj_path: Path, dest: str | None = None, merge=True):
     extra = sorted(set(objs) - used_objs)
     print(f"import : {changed} piece(s) modifiee(s), {kept} inchangee(s), {missing} absente(s) de l'OBJ (conservees)")
     if extra:
-        print(f"  objets de l'OBJ ignores (pas de piece correspondante, creation de pieces non geree) : {extra[:6]}")
+        print(f"  objets de l'OBJ ignores (nom sans modele de la map au format <modele>__<piece>, ou materiau inconnu) : {extra[:6]}")
     flag = lambda v, lim: "  <-- DEPASSE la limite de la DS" if v > lim else ""
     print(f"  total : {total_polys} polygones (limite ~{LIMIT_POLYS}){flag(total_polys, LIMIT_POLYS)}, "
           f"{total_verts} sommets envoyes (limite ~{LIMIT_VERTS}){flag(total_verts, LIMIT_VERTS)}")
