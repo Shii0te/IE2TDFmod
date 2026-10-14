@@ -19,6 +19,26 @@ Objectif long terme : décompiler tout le code (ARM9 + overlays), puis éventuel
 
 Langage `ARM:LE:32:v5t`. Bloc principal `ARM9_Main_Memory` à `0x02000000`, 794 648 octets (= ARM9 décompressé), 98 blocs `overlay_d_NN` (adresses d'exécution des overlays, qui se recouvrent), mémoire matérielle (E/S `0x04000000`, WRAM partagée, palettes, VRAM).
 
+## Analyse automatique (faite le 2026-10-14)
+
+13 020 fonctions, 667 521 instructions, 37 085 symboles (ARM9 + overlays). Durée : quelques minutes (une grande partie est la compilation des scripts Java par Ghidra).
+
+## Flux de travail
+
+Les scripts de `tools/ghidra/` affichent peu de lignes, préfixées (`RESULT`, `C|`, `XREF`, `STRING`) pour filtrer la sortie :
+
+| Script | Rôle | Arguments |
+|--------|------|-----------|
+| `Decompile.java` | décompile la fonction contenant une adresse (C de Ghidra) | `<adresse> [lignes_max]` |
+| `Xrefs.java` | appelants / références vers une adresse | `<adresse> [max]` |
+| `FindString.java` | chaînes contenant un texte et leurs utilisateurs | `<texte> [max]` |
+| `ApplyNames.java` | applique `names.tsv` (sans `-readOnly`) | `<chemin names.tsv>` |
+| `ProgramInfo.java` | langue, blocs mémoire, compteurs | — |
+
+Adresses : `02039784` (ARM9) ou `overlay_d_00::02117cac` (overlay). **`tools/ghidra/names.tsv` est la source de vérité des noms** (le projet Ghidra est hors dépôt) : y ajouter une ligne puis relancer `ApplyNames`. Le décompilateur marche très bien (CRC32 lu directement en C).
+
+Fonctions déjà nommées : `Crc32` (0x02039784), `ReverseBits` (0x02039748), `UnitId_ToIndex` (0x0207BB04, dichotomie dans `unitno`), `Scout_SearchPlayers` (overlay 0, 0x02116C60).
+
 ## Commandes utiles
 
 ```
