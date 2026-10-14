@@ -6,6 +6,7 @@ Usage:
   python tools/mapmod.py restore            -> remet mr_nsbtx comme dans la ROM originale
   python tools/mapmod.py exit <map> <id_enreg> <map_dest>  -> redirige une sortie (table de noms de mr_mbld, meme longueur de nom)
   python tools/mapmod.py spawn <map> <id_enreg> <x> <y> <z> -> point d'arrivee (dans la map de destination) d'un objet de sortie 0x4027
+  python tools/mapmod.py door <map> <id_enreg> <x> <y> <z>  -> position (unites du monde) d'une porte / objet de sortie 0x4027 (voir map_doors.py)
 Puis : python tools/build_rom.py rom/extracted rom/build/test_map.nds
 """
 import re
@@ -128,6 +129,26 @@ def set_spawn(src: str, rec_id: int, xyz):
     sys.exit("enregistrement 0x4027 introuvable")
 
 
+def set_door(src: str, rec_id: int, xyz):
+    """Champs f0..f2 d'un enregistrement 0x4027 = position de la porte (unites du monde, 4096 = 1 unite)."""
+    d = bytearray(get_block(MBLD, map_key(src)))
+    o = 0x20
+    while o + 8 <= len(d):
+        rid, ln = struct.unpack_from("<HH", d, o)
+        if ln < 8:
+            break
+        if rid == rec_id and struct.unpack_from("<H", d, o + 4)[0] == 0x4027:
+            base = o + 8 + 4 * ((d[o + 6] + 7) >> 3)
+            old = struct.unpack_from("<3i", d, base)
+            new = [round(float(v) * 4096) for v in xyz]
+            struct.pack_into("<3i", d, base, *new)
+            print(f"  {src} enreg. {rec_id} : porte {tuple(round(x / 4096, 2) for x in old)} -> {tuple(round(x / 4096, 2) for x in new)}")
+            replace_block(MBLD, map_key(src), bytes(d), compress=False)
+            return
+        o += ln
+    sys.exit("enregistrement 0x4027 introuvable")
+
+
 if __name__ == "__main__":
     cmd = sys.argv[1]
     if cmd == "restore":
@@ -141,6 +162,8 @@ if __name__ == "__main__":
         set_spawn(sys.argv[2], int(sys.argv[3]), [int(a) for a in sys.argv[4:7]])
     elif cmd == "exit":
         redirect_exit(sys.argv[2], int(sys.argv[3]), sys.argv[4])
+    elif cmd == "door":
+        set_door(sys.argv[2], int(sys.argv[3]), [float(a) for a in sys.argv[4:7]])
     else:
         sys.exit(__doc__)
 

@@ -1,10 +1,10 @@
 """
 Dictionnaires Nitro (info blocks) : arbre de recherche Patricia sur les noms (16 octets, remplis de zeros).
 
-Disposition (relative au debut du dictionnaire) :
+Disposition (relative au debut du dictionnaire ; voir bmd0write.pack_dict qui l'ecrit) :
   u8 0, u8 n, u16 taille totale
-  u16 8 (taille de l'en-tete de l'arbre), u16 taille de l'arbre (4 + 4 (n + 1)... voir build), puis n+1 noeuds de 4 octets
-  u16 taille d'un element de donnees, u16 taille du bloc de donnees, n elements, n noms de 16 octets.
+  u16 8, u16 8 + 4 (n + 1) (taille de la partie arbre), puis n+1 noeuds de 4 octets
+  u16 taille d'un element de donnees, u16 4 + n * taille, n elements, n noms de 16 octets (sans zero final si 16).
 Noeud : (bit_de_test, gauche, droite, indice_du_nom). Le noeud 0 est la tete (bit 127, cle = 16 zeros).
 Les noms sont lus comme un entier de 128 bits : bit b = (octet b // 8 >> (b % 8)) & 1.
 Recherche : on part du noeud 0 ; on suit droite si le bit de test du noeud courant vaut 1, gauche sinon, tant que le
@@ -72,19 +72,6 @@ def build(names):
         else:
             node[parent][1] = k
     return [tuple(x) for x in node]
-
-
-def pack_dict(names, data_items, datum_size):
-    """Serialise un dictionnaire complet. data_items : liste de bytes de longueur datum_size."""
-    n = len(names)
-    nodes = build(names)
-    tree = b"".join(struct.pack("<BBBB", *nd) for nd in nodes)
-    head = struct.pack("<BBH", 0, n, 0)
-    sub = struct.pack("<HH", 8, 4 + 4 * (n + 1) + 4)   # sera corrige ci-dessous
-    sub = struct.pack("<HH", 8, 8 + 4 * (n + 1) - 4 + 4)
-    body = head + struct.pack("<HH", 8, 4 + 4 + 4 * (n + 1) - 4 + 0)
-    # format exact : voir tests sur les dictionnaires reels (read_dict_raw)
-    raise NotImplementedError
 
 
 def read_dict_raw(d: bytes, off: int):

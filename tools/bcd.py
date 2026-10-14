@@ -41,6 +41,37 @@ def read_bcd(d: bytes):
     return d[:hsize], groups, min(o, len(d))
 
 
+def group_from_triangles(head_raw: bytes, triangles):
+    """Construit un Group a partir de triangles ((x,y,z) x3, entiers 1/4096 dans l'espace du modele) : sommets soudes,
+    triangle voisin de chaque arete (premier autre triangle qui la partage, -1 sinon), drapeaux a 0."""
+    from collections import defaultdict
+    vmap, verts, tris = {}, [], []
+    for tri in triangles:
+        ids = []
+        for p in tri:
+            q = tuple(int(max(-32768, min(32767, round(c)))) for c in p)
+            if q not in vmap:
+                vmap[q] = len(verts)
+                verts.append(q)
+            ids.append(vmap[q])
+        if len(set(ids)) == 3:
+            tris.append(tuple(ids))
+    edges = defaultdict(list)
+    for ti, t in enumerate(tris):
+        for e in range(3):
+            edges[frozenset((t[e], t[(e + 1) % 3]))].append(ti)
+    out = []
+    for ti, t in enumerate(tris):
+        nb = []
+        for e in range(3):
+            others = [o for o in edges[frozenset((t[e], t[(e + 1) % 3]))] if o != ti]
+            nb.append(others[0] if others else -1)
+        out.append((*t, struct.pack("<3h2h", *nb, 0, 0)))
+    g = Group((0,) * 6, head_raw)
+    g.verts, g.tris = verts, out
+    return g
+
+
 def write_bcd(header: bytes, groups, recompute_bbox=False) -> bytes:
     out = bytearray(header)
     struct.pack_into("<I", out, 12, len(groups))

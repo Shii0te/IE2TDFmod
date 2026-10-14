@@ -40,21 +40,26 @@ def exits(k):
     return out
 
 
-if len(sys.argv) > 1:
-    for rid, p, n in exits(key(sys.argv[1])):
-        print(f"enregistrement {rid:3d} param {p:3d} -> {n}")
-else:
-    names = {}
-    for k in ents:
-        n = name_of(k)
-        if n:
-            names[n] = k
-    tot = rec = 0
-    for n, k in names.items():
-        for rid, p, dest in exits(k):
-            if dest == n:
-                continue
-            tot += 1
-            if dest in names and any(x[2] == n for x in exits(names[dest])):
-                rec += 1
-    print(len(names), "maps ;", tot, "sorties ;", rec, "reciproques")
+def main():
+    if len(sys.argv) > 1:
+        for rid, p, n in exits(key(sys.argv[1])):
+            print(f"enregistrement {rid:3d} param {p:3d} -> {n}")
+    else:
+        names = {}
+        for k in ents:
+            n = name_of(k)
+            if n:
+                names[n] = k
+        tot = rec = 0
+        for n, k in names.items():
+            for rid, p, dest in exits(k):
+                if dest == n:
+                    continue
+                tot += 1
+                if dest in names and any(x[2] == n for x in exits(names[dest])):
+                    rec += 1
+        print(len(names), "maps ;", tot, "sorties ;", rec, "reciproques")
+
+
+if __name__ == "__main__":
+    main()
