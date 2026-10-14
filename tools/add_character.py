@@ -35,6 +35,21 @@ NEW_SHORT_NAME = "Luca"
 NEW_DESCRIPTION = "Un milieu offensif mysterieux\nvenu du Nord."
 ELEMENT = 0x03          # 01=Vent 03=Feu 04=Terre (unitbase +0x5A / usearch +0x28)
 
+# Repliques du recrutement, par numero de message du bloc evet du template (voir tools/evet_dump.py).
+# 4 = premiere rencontre, 5 = proposition du defi, 6 = accepte, 7 = refuse, 8-9 = on revient le voir,
+# 10 = defi gagne (il rejoint), 11 = defi perdu. 12-21 = Hillman (lieu inchange : balancoire, quartier residentiel).
+# Max ~44 caracteres par ligne, 3 lignes ; "\n" = retour a la ligne.
+NEW_TEXTS = {
+    4: "Hein? Vous me cherchiez? On m'appelle\nLuca. Je viens du Nord.",
+    5: "Rejoindre votre équipe? D'accord, mais\nprouvez-moi d'abord que votre feu est\naussi ardent que le mien!",
+    6: "Parfait! Que la tempête commence!",
+    7: "Dommage... Revenez quand vous serez prêts\nà affronter la tempête du Nord.",
+    8: "Vous revoilà? Vous voulez toujours que\nje rejoigne votre équipe?",
+    9: "Très bien. Montrez-moi encore une fois\nce que vous avez dans le ventre!",
+    10: "Quelle intensité! Votre flamme m'a\nconvaincu. Je rejoins votre équipe!",
+    11: "Votre feu n'est pas encore assez ardent...\nRevenez quand vous serez plus forts!",
+}
+
 TEMPLATE_INDEX = 912    # Olly Gammy : MF recrutable, apparence reutilisee
 NEW_INDEX = 2064        # premier slot libre (ID = 0)
 NEW_ID = 2931           # > dernier ID (2930) : unitbase/unitno doivent rester tries par ID croissant
@@ -109,6 +124,50 @@ def add_team(template_team_key, new_team_key, old_id, new_id):
     struct.pack_into("<H", pkh, 0x10, len(pkh))
     save("data_iz/logic/fr/team.pkh", pkh)
     save("data_iz/logic/fr/team.pkb", pkb)
+
+
+GAME_CHARS = {"é": 0xBA, "è": 0xB9, "ç": 0xB8, "à": 0xB1, "ê": 0xBB, "î": 0xBF, "ô": 0xC5, "Ç": 0xD7}
+
+
+def encode_game_text(s: str) -> bytes:
+    """Encode un texte de dialogue : accents au codage du jeu, retour a la ligne = les 2 caracteres '\\n'."""
+    out = bytearray()
+    for ch in s:
+        if ch == "\n":
+            out += b"\\n"
+        elif ch in GAME_CHARS:
+            out.append(GAME_CHARS[ch])
+        elif " " <= ch <= "~":
+            out.append(ord(ch))
+        else:
+            raise ValueError(f"Caractere non supporte dans un dialogue : {ch!r} ({s!r})")
+    return bytes(out)
+
+
+def rewrite_texts(d, texts):
+    """Remplace les repliques (par numero de message) d'un bloc evet decompresse.
+    Enregistrement : u16 id, u16 type, u16 longueur totale, u16 numero ; texte nul-termine aligne sur 4."""
+    for n, s in texts.items():
+        for line in s.split("\n"):
+            if len(line) > 44:
+                raise ValueError(f"Ligne trop longue (>44) : {line!r}")
+        if s.count("\n") > 2:
+            raise ValueError(f"Plus de 3 lignes : {s!r}")
+    out, o, done = bytearray(4), 4, set()
+    while o + 8 <= len(d):
+        rid, typ, ln, num = struct.unpack_from("<HHHH", d, o)
+        body = d[o+8:o+ln]
+        if typ == 1 and num in texts:
+            raw = encode_game_text(texts[num]) + b"\0"
+            body = raw + b"\0" * (-len(raw) % 4)
+            done.add(num)
+        out += struct.pack("<HHHH", rid, typ, 8 + len(body), num) + body
+        o += ln
+    if o != len(d) or done != set(texts):
+        sys.exit(f"Bloc de textes inattendu (fin {o}/{len(d)}, remplaces {sorted(done)}).")
+    struct.pack_into("<I", out, 0, len(out) - 4)
+    print(f"  {len(done)} repliques remplacees")
+    return bytes(out)
 
 
 def join_team(team_key, new_id):
@@ -234,7 +293,8 @@ def apply(team_mode):
 
     tmpl_id = ids[TEMPLATE_INDEX]
     tmpl_key = SEARCH_KEY_BASE + tmpl_id
-    add_pk_block(PK_ARCHIVES[0], tmpl_key, SEARCH_KEY_BASE + NEW_ID)
+    add_pk_block(PK_ARCHIVES[0], tmpl_key, SEARCH_KEY_BASE + NEW_ID,
+                 transform=lambda d: rewrite_texts(d, NEW_TEXTS))
     if team_mode == "join":
         join_team(TEMPLATE_TEAM_KEY, NEW_ID)
         add_pk_block(PK_ARCHIVES[1], tmpl_key, SEARCH_KEY_BASE + NEW_ID)
