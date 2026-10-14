@@ -92,7 +92,21 @@ Le demi-octet bas (`x0` à `x5`) encode probablement les positions secondaires o
 
 ---
 
-## Structure de `unitstat.dat` (80 octets/entrée)
+## Structure de `unitstat.dat` (80 octets/entrée) — CONFIRMÉE en jeu (2026-10-14)
+
+Test : Luca avec des valeurs repères (départ = max) → affichage exact à l'écran de Hillman.
+
+| Offset | Contenu |
+|--------|---------|
+| +0x00 | PE : u16 départ, u16 max, u16 courbe, u16 0 |
+| +0x08 | PT : u16 départ, u16 max, u16 courbe, u16 0 |
+| +0x10 | 7 × 4 octets `(u8 départ, u8 max, u8 courbe, 0)` dans l'ordre **Frappe, Puissance, Défense, Précision, Vitesse, Hargne, Endurance** |
+| +0x2C | 4 techniques `(u16 ID technique, u16 niveau d'apprentissage)` (hypothèse : Olly 0x6B niv 21, 0x76 niv 27…) |
+| +0x3C | ? (`a4 01 10 00 13 00 0b 00 1d 00` chez Olly) |
+
+Valeur affichée ≈ départ + (max − départ) × f(niveau), même f que PE/PT : ≈ 0,11 au niv 10, 0,16 au niv 13, 0,20 au niv 16 (courbe 1). Courbes vues : 1, 2, 4. Anomalie non expliquée : Olly (niv 8) affiche Puissance 10 et Endurance 10, sous leurs valeurs de départ (12 et 12).
+
+### Ancienne analyse (avant confirmation)
 
 Entrée 0 : toute à zéro (réservée). Valeurs mesurées pour 4 personnages :
 

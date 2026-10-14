@@ -50,6 +50,22 @@ NEW_TEXTS = {
     11: "Votre feu n'est pas encore assez ardent...\nRevenez quand vous serez plus forts!",
 }
 
+# Stats (unitstat.dat) : (valeur de depart, valeur max, courbe). Ordre des champs confirme en jeu.
+# Valeur affichee ~ depart + (max - depart) * f(niveau) ; f ~ 0.11 au niv 10, 0.16 au niv 13, 0.20 au niv 16.
+# Courbes observees : 1, 2 (progresse plus vite au debut ?), 4 (plus lentement ?).
+STAT_ORDER = ["Frappe", "Puissance", "Defense", "Precision", "Vitesse", "Hargne", "Endurance"]
+NEW_PE = (50, 190, 1)
+NEW_PT = (55, 150, 1)
+NEW_STATS = {           # profil milieu offensif Feu
+    "Frappe":    (13, 72, 1),
+    "Puissance": (12, 60, 2),
+    "Defense":   (9, 48, 4),
+    "Precision": (15, 74, 2),
+    "Vitesse":   (14, 70, 1),
+    "Hargne":    (12, 64, 1),
+    "Endurance": (12, 62, 2),
+}
+
 TEMPLATE_INDEX = 912    # Olly Gammy : MF recrutable, apparence reutilisee
 NEW_INDEX = 2064        # premier slot libre (ID = 0)
 NEW_ID = 2931           # > dernier ID (2930) : unitbase/unitno doivent rester tries par ID croissant
@@ -264,6 +280,11 @@ def apply(team_mode):
     for p in (FILES[1], FILES[4]):
         us = load(p)
         us[NEW_INDEX*US:(NEW_INDEX+1)*US] = us[TEMPLATE_INDEX*US:(TEMPLATE_INDEX+1)*US]
+        o = NEW_INDEX*US
+        struct.pack_into("<HHH", us, o + 0x00, *NEW_PE)
+        struct.pack_into("<HHH", us, o + 0x08, *NEW_PT)
+        for g, stat in enumerate(STAT_ORDER):
+            us[o + 0x10 + 4*g:o + 0x13 + 4*g] = bytes(NEW_STATS[stat])
         save(p, us)
 
     st = load(FILES[2])
