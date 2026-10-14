@@ -10,7 +10,7 @@ ROM (rom/extracted) :
                              (le jeu prend les joueurs du defi dans l'equipe 101-270 qui contient le joueur recrute)
   unitstat.dat[NEW_INDEX]  : stats du template (logic/fr et logic01/fr)
   unitbase.STR[NEW_INDEX]  : description
-  usearch.dat[USEARCH_SLOT]: entree de recherche reutilisee, pointe vers NEW_ID
+  usearch.dat[USEARCH_SLOT]: entree de recherche reutilisee, pointe vers NEW_ID, puis deplacee a sa place alphabetique
 Save (copie) :
   bit A (0x0600) de NEW_INDEX a 1 + CRC recalcules -> SAVE_OUT
 
@@ -38,7 +38,8 @@ ELEMENT = 0x03          # 01=Vent 03=Feu 04=Terre (unitbase +0x5A / usearch +0x2
 TEMPLATE_INDEX = 912    # Olly Gammy : MF recrutable, apparence reutilisee
 NEW_INDEX = 2064        # premier slot libre (ID = 0)
 NEW_ID = 2931           # > dernier ID (2930) : unitbase/unitno doivent rester tries par ID croissant
-USEARCH_SLOT = 292      # entree de recherche du PNJ "Chat" (jamais recherchable)
+USEARCH_SLOT = 1086     # entree du PNJ "Robot reception" (jamais recherchable), proche de la place alphabetique de "Luca"
+FIRST_SORTED_USEARCH = 28   # usearch[0..27] = entrees speciales (ombres, mysterieux, ???) hors ordre alphabetique
 
 SEARCH_KEY_BASE = 0x015EF3C0   # usearch +0x34 = base + ID pour tous les joueurs (verifie sur Mark, Axel, Olly, mysterieux)
 
@@ -220,6 +221,15 @@ def apply(team_mode):
     sr[o+0x28:o+0x2A] = ELEMENT.to_bytes(2, "little")
     sr[o+0x2A:o+0x2C] = NEW_ID.to_bytes(2, "little")
     sr[o+0x34:o+0x38] = (SEARCH_KEY_BASE + NEW_ID).to_bytes(4, "little")   # cle utilisee apres le OK du recrutement
+
+    # L'index affiche usearch dans l'ordre du fichier, trie par nom court : on deplace l'entree a sa place.
+    rows = [bytes(sr[i*SR:(i+1)*SR]) for i in range(len(sr)//SR)]
+    entry = rows.pop(USEARCH_SLOT)
+    short = lambda r: r[:0x10].split(b"\0")[0].lower()
+    dest = next(i for i in range(FIRST_SORTED_USEARCH, len(rows)) if short(rows[i]) > NEW_SHORT_NAME.lower().encode())
+    rows.insert(dest, entry)
+    sr[:] = b"".join(rows)
+    print(f"  entree usearch {USEARCH_SLOT} deplacee en {dest} (entre {short(rows[dest-1])!r} et {short(rows[dest+1])!r})")
     save(FILES[3], sr)
 
     tmpl_id = ids[TEMPLATE_INDEX]
