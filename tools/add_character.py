@@ -1,23 +1,24 @@
 """
 Ajoute un nouveau personnage dans un slot libre (ID = 0) et le rend recrutable.
 
+Deux modeles : APPEARANCE_TEMPLATE_INDEX (apparence : bloc unitbase +0x40) et SCENE_TEMPLATE_ID (lieu de rencontre :
+conditions usearch, ecole, scene eve, textes evet dont Hillman, equipe de defi). Voir tools/list_locations.py.
+
 ROM (rom/extracted) :
-  unitbase.dat[NEW_INDEX]  : nom + bloc stats du template, ID (+0x42) = NEW_ID
+  unitbase.dat[NEW_INDEX]  : nom + bloc du modele d'apparence, ID (+0x42) = NEW_ID, element
   unitno.dat[NEW_INDEX]    : NEW_ID (table index -> ID, u16)
-  uschool.dat[NEW_INDEX]   : ecole du template (1 octet)
-  evet/eve .pkh+.pkb       : blocs texte + script du template copies sous la cle du nouveau joueur
-  team.pkb                 : le nouveau joueur est ajoute dans un emplacement vide de l'equipe de defi du template
-                             (le jeu prend les joueurs du defi dans l'equipe 101-270 qui contient le joueur recrute)
-  unitstat.dat[NEW_INDEX]  : stats du template (logic/fr et logic01/fr)
+  uschool.dat[NEW_INDEX]   : ecole du modele de scene (1 octet)
+  unitstat.dat[NEW_INDEX]  : PE, PT, 7 stats, 4 techniques (logic/fr et logic01/fr)
   unitbase.STR[NEW_INDEX]  : description
-  usearch.dat[USEARCH_SLOT]: entree de recherche reutilisee, pointe vers NEW_ID, puis deplacee a sa place alphabetique
+  usearch.dat[USEARCH_SLOT]: entree reutilisee (conditions du modele de scene), deplacee a sa place alphabetique
+  evet/eve .pkh+.pkb       : blocs texte + script du modele de scene copies sous la cle du nouveau joueur
+  team.pkb                 : le nouveau joueur est ajoute dans un emplacement vide de l'equipe de defi du modele de scene
+                             (le jeu prend les joueurs du defi dans l'equipe 101-270 qui contient le joueur recrute)
 Save (copie) :
   bit A (0x0600) de NEW_INDEX a 1 + CRC recalcules -> SAVE_OUT
 
 Usage:
-  python tools/add_character.py           -> applique ; le joueur rejoint l'equipe de defi du template (confirme en jeu)
-  python tools/add_character.py --team=N  -> experimental : nouvelle equipe sous la cle N (271 = defi lance mais
-                                             le joueur n'y figure pas ; 619/700 = match au lieu d'un defi)
+  python tools/add_character.py           -> applique
   python tools/add_character.py --restore -> remet les fichiers touches comme dans la ROM originale
 """
 import struct
@@ -35,9 +36,12 @@ NEW_SHORT_NAME = "Luca"
 NEW_DESCRIPTION = "Un milieu offensif mysterieux\nvenu du Nord."
 ELEMENT = 0x03          # 01=Vent 03=Feu 04=Terre (unitbase +0x5A / usearch +0x28)
 
-# Repliques du recrutement, par numero de message du bloc evet du template (voir tools/evet_dump.py).
+# Lieu de rencontre : celui du joueur SCENE_TEMPLATE_ID (meme structure de messages qu'Olly requise).
+SCENE_TEMPLATE_ID = 898   # Glen Garry : Hokkaido, "dans la vallee enneigee"
+
+# Repliques du recrutement, par numero de message du bloc evet (voir tools/evet_dump.py).
 # 4 = premiere rencontre, 5 = proposition du defi, 6 = accepte, 7 = refuse, 8-9 = on revient le voir,
-# 10 = defi gagne (il rejoint), 11 = defi perdu. 12-21 = Hillman (lieu inchange : balancoire, quartier residentiel).
+# 10 = defi gagne (il rejoint), 11 = defi perdu. 12-21 = Hillman (indications du lieu, gardees du modele de scene).
 # Max ~44 caracteres par ligne, 3 lignes ; "\n" = retour a la ligne.
 NEW_TEXTS = {
     4: "Hein? Vous me cherchiez? On m'appelle\nLuca. Je viens du Nord.",
@@ -75,7 +79,7 @@ NEW_MOVES = [
     (323, 9),    # Course tempete (ATT, Feu)
 ]
 
-TEMPLATE_INDEX = 912    # Olly Gammy : MF recrutable, apparence reutilisee
+APPEARANCE_TEMPLATE_INDEX = 912   # Olly Gammy : portrait, sprite et modele 3D reutilises
 NEW_INDEX = 2064        # premier slot libre (ID = 0)
 NEW_ID = 2931           # > dernier ID (2930) : unitbase/unitno doivent rester tries par ID croissant
 USEARCH_SLOT = 1086     # entree du PNJ "Robot reception" (jamais recherchable), proche de la place alphabetique de "Luca"
@@ -103,7 +107,7 @@ FILES = [
     "data_iz/logic/fr/team.pkb",
 ]
 TEAM_RECORD = 320
-TEMPLATE_TEAM_KEY = 127 # equipe de defi d'Olly (Kickers Eclairs)
+CHALLENGE_TEAM_KEYS = range(101, 271)   # equipes lancees comme defi (hors de cette plage : match)
 MATCH_PATTERN = bytes.fromhex("0c200301" "11010000")   # enregistrement 'lancer le match' ; la cle d'equipe suit sur 4 octets
 PK_ARCHIVES = ["data_iz/script/fr/evet", "data_iz/script/fr/eve"]   # textes / scripts de scene par joueur
 UB, US, STR, SR = 96, 80, 128, 56
@@ -123,32 +127,6 @@ def load(p):
 def save(p, data):
     (EXTRACTED / p).write_bytes(data)
     print(f"  patche {p}")
-
-
-def add_team(template_team_key, new_team_key, old_id, new_id):
-    """Copie l'equipe template (enregistrement de 320 octets) sous new_team_key en remplacant old_id par new_id."""
-    pkh = load("data_iz/logic/fr/team.pkh")
-    pkb = load("data_iz/logic/fr/team.pkb")
-    n = struct.unpack_from("<H", pkh, 0x16)[0]
-    keys = [struct.unpack_from("<I", pkh, 0x30 + 4*i)[0] for i in range(n)]
-    if new_team_key in keys or new_team_key > keys[-1]:
-        sys.exit("Cle d'equipe invalide : doit etre libre et dans la plage des cles existantes.")
-    r = keys.index(template_team_key)
-    rec = bytearray(pkb[r*TEAM_RECORD:(r+1)*TEAM_RECORD])
-    struct.pack_into("<H", rec, 32, new_team_key)           # numero de l'equipe, repete dans l'enregistrement
-    slots = [i for i in range(64, TEAM_RECORD - 7, 8) if struct.unpack_from("<H", rec, i)[0] == old_id]
-    if len(slots) != 1:
-        sys.exit(f"ID {old_id} trouve {len(slots)} fois dans l'equipe {template_team_key}.")
-    struct.pack_into("<H", rec, slots[0], new_id)
-    pos = sum(1 for k in keys if k < new_team_key)          # insertion a la place triee (pkh et pkb dans le meme ordre)
-    pkb[pos*TEAM_RECORD:pos*TEAM_RECORD] = rec
-    keys.insert(pos, new_team_key)
-    pkh[0x30:0x30 + 4*(n+1)] = b"".join(struct.pack("<I", k) for k in keys)
-    pkh[0x30 + 4*(n+1):0x30 + 4*(n+1) + 12] = b"\xff" * 12
-    struct.pack_into("<H", pkh, 0x16, n + 1)
-    struct.pack_into("<H", pkh, 0x10, len(pkh))
-    save("data_iz/logic/fr/team.pkh", pkh)
-    save("data_iz/logic/fr/team.pkb", pkb)
 
 
 GAME_CHARS = {"é": 0xBA, "è": 0xB9, "ç": 0xB8, "à": 0xB1, "ê": 0xBB, "î": 0xBF, "ô": 0xC5, "Ç": 0xD7}
@@ -208,18 +186,19 @@ def join_team(team_key, new_id):
     save("data_iz/logic/fr/team.pkb", pkb)
 
 
-def point_matches_to_team(d, old_team, new_team):
-    """Remplace la cle d'equipe dans les enregistrements 'lancer le match' d'un script decompresse."""
-    d = bytearray(d)
-    n = 0
-    for i in range(len(d) - 12):
-        if d[i:i+8] == MATCH_PATTERN and struct.unpack_from("<I", d, i + 8)[0] == old_team:
-            struct.pack_into("<I", d, i + 8, new_team)
-            n += 1
-    if not n:
-        sys.exit("Aucun appel de match vers l'equipe template dans le script.")
-    print(f"  {n} appel(s) de match redirige(s) vers l'equipe {new_team}")
-    return bytes(d)
+def challenge_team(key):
+    """Cle de l'equipe de defi lancee par le script de scene (eve) du joueur de cle key."""
+    pkh = load(PK_ARCHIVES[1] + ".pkh")
+    pkb = load(PK_ARCHIVES[1] + ".pkb")
+    count = struct.unpack_from("<H", pkh, 0x16)[0]
+    off, size = next(struct.unpack_from("<II", pkh, 0x34 + 12*i) for i in range(count)
+                     if struct.unpack_from("<I", pkh, 0x30 + 12*i)[0] == key)
+    d = ndspy.lz10.decompress(bytes(pkb[off:off+size]))
+    teams = {struct.unpack_from("<I", d, i + 8)[0] for i in range(len(d) - 12) if d[i:i+8] == MATCH_PATTERN}
+    teams = [t for t in teams if t in CHALLENGE_TEAM_KEYS]
+    if len(teams) != 1:
+        sys.exit(f"Equipe de defi introuvable ou ambigue dans la scene : {teams}")
+    return teams[0]
 
 
 def add_pk_block(base, template_key, new_key, transform=None):
@@ -262,15 +241,18 @@ def restore():
         print(f"  restaure {p}")
 
 
-def apply(team_mode):
+def apply():
     ub = load(FILES[0])
     ids = [int.from_bytes(ub[k*UB+0x42:k*UB+0x44], "little") for k in range(len(ub)//UB)]
     if ids[NEW_INDEX]:
         sys.exit(f"Slot {NEW_INDEX} deja utilise (ID {ids[NEW_INDEX]}).")
     if NEW_ID in ids:
         sys.exit(f"ID {NEW_ID} deja utilise.")
+    scene_index = ids.index(SCENE_TEMPLATE_ID)
+    scene_key = SEARCH_KEY_BASE + SCENE_TEMPLATE_ID
+    new_key = SEARCH_KEY_BASE + NEW_ID
 
-    o, t = NEW_INDEX*UB, TEMPLATE_INDEX*UB
+    o, t = NEW_INDEX*UB, APPEARANCE_TEMPLATE_INDEX*UB
     ub[o:o+0x20] = enc(NEW_FULL_NAME, 32)
     ub[o+0x20:o+0x40] = enc(NEW_SHORT_NAME, 32)
     ub[o+0x40:o+0x60] = ub[t+0x40:t+0x60]
@@ -283,12 +265,12 @@ def apply(team_mode):
     save(FILES[5], no)
 
     sc = load(FILES[6])   # 1 octet par index : ecole/equipe d'appartenance (0 = aucune)
-    sc[NEW_INDEX] = sc[TEMPLATE_INDEX]
+    sc[NEW_INDEX] = sc[scene_index]
     save(FILES[6], sc)
 
     for p in (FILES[1], FILES[4]):
         us = load(p)
-        us[NEW_INDEX*US:(NEW_INDEX+1)*US] = us[TEMPLATE_INDEX*US:(TEMPLATE_INDEX+1)*US]
+        us[NEW_INDEX*US:(NEW_INDEX+1)*US] = us[APPEARANCE_TEMPLATE_INDEX*US:(APPEARANCE_TEMPLATE_INDEX+1)*US]
         o = NEW_INDEX*US
         struct.pack_into("<HHH", us, o + 0x00, *NEW_PE)
         struct.pack_into("<HHH", us, o + 0x08, *NEW_PT)
@@ -303,12 +285,11 @@ def apply(team_mode):
     save(FILES[2], st)
 
     sr = load(FILES[3])
-    tmpl_id = ids[TEMPLATE_INDEX]
-    ts = next(i for i in range(len(sr)//SR) if int.from_bytes(sr[i*SR+0x2A:i*SR+0x2C], "little") == tmpl_id)
+    ts = next(i for i in range(len(sr)//SR) if int.from_bytes(sr[i*SR+0x2A:i*SR+0x2C], "little") == SCENE_TEMPLATE_ID)
     o, t = USEARCH_SLOT*SR, ts*SR
     sr[o:o+0x10] = enc(NEW_SHORT_NAME, 16)
     sr[o+0x10:o+0x20] = enc(NEW_FULL_NAME, 16)
-    sr[o+0x20:o+0x34] = sr[t+0x20:t+0x34]          # flag + conditions du template
+    sr[o+0x20:o+0x34] = sr[t+0x20:t+0x34]          # flag + conditions (zone, code d'action...) du modele de scene
     sr[o+0x28:o+0x2A] = ELEMENT.to_bytes(2, "little")
     sr[o+0x2A:o+0x2C] = NEW_ID.to_bytes(2, "little")
     sr[o+0x34:o+0x38] = (SEARCH_KEY_BASE + NEW_ID).to_bytes(4, "little")   # cle utilisee apres le OK du recrutement
@@ -323,18 +304,9 @@ def apply(team_mode):
     print(f"  entree usearch {USEARCH_SLOT} deplacee en {dest} (entre {short(rows[dest-1])!r} et {short(rows[dest+1])!r})")
     save(FILES[3], sr)
 
-    tmpl_id = ids[TEMPLATE_INDEX]
-    tmpl_key = SEARCH_KEY_BASE + tmpl_id
-    add_pk_block(PK_ARCHIVES[0], tmpl_key, SEARCH_KEY_BASE + NEW_ID,
-                 transform=lambda d: rewrite_texts(d, NEW_TEXTS))
-    if team_mode == "join":
-        join_team(TEMPLATE_TEAM_KEY, NEW_ID)
-        add_pk_block(PK_ARCHIVES[1], tmpl_key, SEARCH_KEY_BASE + NEW_ID)
-    else:
-        new_key = int(team_mode)
-        add_team(TEMPLATE_TEAM_KEY, new_key, tmpl_id, NEW_ID)
-        add_pk_block(PK_ARCHIVES[1], tmpl_key, SEARCH_KEY_BASE + NEW_ID,
-                     transform=lambda d: point_matches_to_team(d, TEMPLATE_TEAM_KEY, new_key))
+    add_pk_block(PK_ARCHIVES[0], scene_key, new_key, transform=lambda d: rewrite_texts(d, NEW_TEXTS))
+    add_pk_block(PK_ARCHIVES[1], scene_key, new_key)
+    join_team(challenge_team(scene_key), NEW_ID)
 
     sav = bytearray(SAVE_SRC.read_bytes())
     if not crc_ok(sav):
@@ -350,6 +322,5 @@ if __name__ == "__main__":
     if "--restore" in sys.argv:
         restore()
     else:
-        mode = next((a.split("=", 1)[1] for a in sys.argv if a.startswith("--team=")), "join")
-        apply(mode)
+        apply()
         print(f"\n'{NEW_FULL_NAME}' : index {NEW_INDEX}, ID {NEW_ID}, usearch[{USEARCH_SLOT}]. Lance build_rom.py.")

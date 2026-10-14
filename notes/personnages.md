@@ -177,6 +177,10 @@ Chaque joueur recrutable a un bloc dans `data_iz/script/fr/evet.pkb` (textes) **
 
 Format `.pkh` : en-tête de 0x30 octets (+0x10 = taille du pkh, +0x16 = u16 nombre d'entrées), puis N entrées de 12 octets `(clé u32, offset u32, taille u32)` **triées par clé**, puis une entrée `FFFFFFFF×3`. Les blocs du `.pkb` sont contigus, alignés sur 16 octets, compressés en LZ10 (`ndspy.lz10`). Les blocs d'Olly ne contiennent ni son ID ni sa clé : une copie brute sous une autre clé est valide. `tools/pk_lib.py` les lit.
 
+### Choisir le lieu de rencontre
+
+Le lieu est défini par la **scène** (bloc `eve`), les **textes de Hillman** (bloc `evet`, messages 12-21), la **zone** et le code d'action de `usearch` (+0x2E, +0x2C : 0xDD + zone − 1 pour la famille des défis), l'école (`uschool`) et l'**équipe de défi**. Plutôt que de décoder les coordonnées du script, on reprend tout cela d'un joueur existant (« modèle de scène ») qui attend à l'endroit voulu. `tools/list_locations.py` liste ~60 lieux dont la structure de messages est identique à celle d'Olly (les répliques 4-11 restent compatibles). Luca : modèle Glen Garry (ID 898), Hokkaido, « dans la vallée enneigée », équipe de défi 161 « Virtuoses polaires ».
+
 ### Équipes de défi (`data_iz/logic/fr/team.pkh` + `team.pkb`)
 
 Format différent des archives de scripts : `team.pkh` = en-tête de 0x30 octets (+0x10 u16 taille du pkh, +0x16 u16 nombre d'équipes, +0x1C = 320) puis N clés u32 triées et une entrée `FFFFFFFF×3`. `team.pkb` = N enregistrements **fixes de 320 octets, non compressés**, dans le même ordre que les clés (305 équipes à l'origine).
