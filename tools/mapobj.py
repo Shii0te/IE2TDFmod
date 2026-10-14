@@ -24,6 +24,7 @@ import bmd0
 import bmd0scene
 import bmd0write
 import btx0
+import btx0write
 import gxenc
 import mapmod
 import pk_lib
@@ -230,6 +231,69 @@ def _good_quad(ring, P, U):
     return bool(np.abs(pred - uv[3]).max() <= 0.3)                 # 0,3 texel
 
 
+def import_textures(name, btx, src_models, tex_dir: Path, Kd: int, tex_dims):
+    """Lit les PNG modifies de tex_dir, re-encode ceux qui different de l'original, reecrit le BTX0 du clone.
+    Renvoie (remplacements, renommages de palettes) ; met a jour tex_dims avec les nouvelles dimensions."""
+    from PIL import Image
+    if not tex_dir.is_dir():
+        return {}, {}
+    pal_name_of = {}
+    for _, _, m0 in src_models:
+        for mat in m0.materials:
+            if mat.texture and mat.palette:
+                pal_name_of.setdefault(mat.texture, mat.palette)
+    pal_by_name = {p.name: p for p in btx.palettes}
+    repl = {}
+    for i, t in enumerate(btx.textures):
+        png = tex_dir / f"{t.name}.png"
+        if not png.exists():
+            continue
+        orig = btx0.decode(btx, t, pal_by_name.get(pal_name_of.get(t.name)) or btx.palette_for(i))
+        new = Image.open(png).convert("RGBA")
+        if new.size == orig.size:
+            a, b = np.array(new).astype(int), np.array(orig).astype(int)
+            vis = (a[:, :, 3] > 0) | (b[:, :, 3] > 0)
+            if not vis.any() or (np.abs(a - b)[vis].max() <= 3):
+                continue                                   # inchangee (tolerance aux profils de couleur)
+        fmt = t.fmt if t.fmt != 5 else 7
+        if t.fmt == 5:
+            print(f"  texture {t.name} : format 4x4 compresse -> couleur directe (plus lourd en memoire de textures)")
+        data, palb = btx0write.encode_image(new, fmt, t.transp0)
+        repl[t.name] = (fmt, new.width, new.height, t.transp0, data, palb)
+        tex_dims[t.name] = new.size
+    renames = {}
+    if repl:
+        out, renames = btx0write.write_btx0(btx, repl, return_renames=True)
+        mapmod.replace_block(NSBTX, Kd, out)
+        print(f"textures : {len(repl)} modifiee(s) : {sorted(repl)[:6]}{' ...' if len(repl) > 6 else ''}"
+              f"{', ' + str(len(renames)) + ' palette(s) dediee(s)' if renames else ''}")
+    return repl, renames
+
+
+def apply_texture_changes(m, repl, renames) -> int:
+    """Met a jour les materiaux d'un modele (dimensions, palette dediee). Renvoie le nombre de materiaux touches."""
+    touched = 0
+    for k, mat in enumerate(m.materials):
+        if mat.texture not in repl:
+            continue
+        fmt, w, h, _tr, _data, _pal = repl[mat.texture]
+        raw = bytearray(mat.raw)
+        struct.pack_into("<HH", raw, 32, w, h)
+        mat.raw, mat.width, mat.height = bytes(raw), w, h
+        touched += 1
+        if mat.texture in renames:
+            old, new = renames[mat.texture]
+            pairs = [(nm, [i for i in ids if i != k]) if nm == old else (nm, ids) for nm, ids in m.header["pal_pairs"]]
+            pairs = [(nm, ids) for nm, ids in pairs if ids]
+            if new in [nm for nm, _ in pairs]:
+                pairs = [(nm, ids + [k]) if nm == new else (nm, ids) for nm, ids in pairs]
+            else:
+                pairs.append((new, [k]))
+            m.header["pal_pairs"] = pairs
+            mat.palette = new
+    return touched
+
+
 def import_map(name: str, obj_path: Path, dest: str | None = None, merge=True):
     dest = dest or name
     src_models = models_of(name)                          # structure d'origine (ROM originale)
@@ -241,6 +305,9 @@ def import_map(name: str, obj_path: Path, dest: str | None = None, merge=True):
     used_objs = set()
     btx = btx0.Btx0(pk_lib.block(NSBTX, mapmod.map_key(name)))
     tex_by_name = {t.name: t for t in btx.textures}
+    tex_dims = {t.name: (t.w, t.h) for t in btx.textures}
+    repl, renames = import_textures(name, btx, src_models, Path(obj_path).parent / "tex", Kd, tex_dims)
+    tex_changed = 0
     for key, d, m in src_models:
         n = key - (36 * mapmod.map_key(name) + 22) * 100
         for dr in bmd0scene.draw_list(m):
@@ -257,8 +324,7 @@ def import_map(name: str, obj_path: Path, dest: str | None = None, merge=True):
             ob = objs[oname]
             if ob["material"] not in (None, mat.name):
                 print(f"  ATTENTION {oname} : materiau {ob['material']} != {mat.name} (le materiau d'origine est conserve)")
-            tex = tex_by_name.get(mat.texture)
-            w, h = (tex.w, tex.h) if tex else (max(1, mat.width), max(1, mat.height))
+            w, h = tex_dims.get(mat.texture, (max(1, mat.width), max(1, mat.height)))
             Minv = np.linalg.inv(dr["matrix"])
             stored = {}                                   # cle de sommet -> index dans le nouveau Mesh
             verts, uv_l, col_l = [], [], []
@@ -303,8 +369,10 @@ def import_map(name: str, obj_path: Path, dest: str | None = None, merge=True):
             changed += 1
             total_polys += len(polys)
             total_verts += _verts(piece)
-        if changed == changed_before:                      # aucune piece modifiee : le bloc du clone reste identique a l'original
+        touched = apply_texture_changes(m, repl, renames)
+        if changed == changed_before and not touched:      # rien de modifie : le bloc du clone reste identique a l'original
             continue
+        tex_changed += touched
         changed_before = changed
         m.header["counts"] = bmd0write.count_prims(m.pieces)
         ptsall = [pt for dr in bmd0scene.draw_list(m) for pt in bmd0.decode_piece(m.pieces[dr["piece"]].gpu).verts]

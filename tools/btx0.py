@@ -56,7 +56,8 @@ class Btx0:
         self.tex_data = t + struct.unpack_from("<I", d, t + 0x14)[0]
         self.comp_data = t + struct.unpack_from("<I", d, t + 0x24)[0]
         self.comp_info = t + struct.unpack_from("<I", d, t + 0x28)[0]
-        self.pal_size = struct.unpack_from("<I", d, t + 0x30)[0] & 0x7FFFFFFF   # en blocs de 8 octets
+        self.pal_raw = struct.unpack_from("<I", d, t + 0x30)[0]
+        self.pal_size = self.pal_raw & 0x7FFFFFFF   # en blocs de 8 octets
         self.pal_data = t + struct.unpack_from("<I", d, t + 0x38)[0]
         tex_dict = t + struct.unpack_from("<H", d, t + 0x0E)[0]
         pal_dict = t + struct.unpack_from("<I", d, t + 0x34)[0]
@@ -68,6 +69,16 @@ class Btx0:
                                      bool(par & 0x2000), fmt == 5))
         pe, pn = read_dict(d, pal_dict, "<HH")
         self.palettes = [Pal(nm, off8 * 8) for (off8, _), nm in zip(pe, pn)]
+
+    def palette_for(self, i: int):
+        """Palette de la texture d'indice i : par nom (<texture>_pl), sinon par rang. Le jeu associe par nom."""
+        t = self.textures[i]
+        by_name = {p.name: p for p in self.palettes}
+        if t.name + "_pl" in by_name:
+            return by_name[t.name + "_pl"]
+        if t.name in by_name:
+            return by_name[t.name]
+        return self.palettes[min(i, len(self.palettes) - 1)] if self.palettes else None
 
     def tex_bytes(self, t: Tex) -> int:
         bpp = {1: 8, 2: 2, 3: 4, 4: 8, 5: 2, 6: 8, 7: 16}.get(t.fmt, 0)
@@ -150,8 +161,6 @@ if __name__ == "__main__":
             print(f"pal {i:3d} {p.name:16s} offset {p.offset}")
     elif cmd == "png":
         out = Path(sys.argv[3]); out.mkdir(parents=True, exist_ok=True)
-        pals = {p.name: p for p in b.palettes}
         for i, t in enumerate(b.textures):
-            pal = pals.get(t.name) or (b.palettes[min(i, len(b.palettes) - 1)] if b.palettes else None)
-            decode(b, t, pal).save(out / f"{i:03d}_{t.name}_{FORMATS[t.fmt]}.png")
+            decode(b, t, b.palette_for(i)).save(out / f"{i:03d}_{t.name}_{FORMATS[t.fmt]}.png")
         print("exporte dans", out)
