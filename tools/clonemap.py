@@ -106,6 +106,11 @@ def main():
     d = bytes(d).replace(src.encode(), dst.encode())
     mapmod.replace_block(ARCHIVES["mbld"], Kd, d, compress=False)
     print(f"  mbld : {n} occurrence(s) du nom remplacee(s)")
+    # mdjd : cite les fichiers du modele (<map>m01.imd, <map>a.imd) -> sans renommage le jeu recharge les ressources de la source
+    d = mapmod.get_block(ARCHIVES["mdjd"], Kd)
+    n = d.count(src.encode())
+    mapmod.replace_block(ARCHIVES["mdjd"], Kd, d.replace(src.encode(), dst.encode()), compress=False)
+    print(f"  mdjd : {n} occurrence(s) du nom remplacee(s)")
     add_mapidx(src, dst)
     if "--tint" in sys.argv:
         mapmod.replace_block(ARCHIVES["nsbtx"], Kd, mapmod.tint_btx0(mapmod.get_block(ARCHIVES["nsbtx"], Kd)))

@@ -156,10 +156,28 @@ def auto_collision_triangles(polys, scale=mapobj.COLLISION_SCALE):
             edge_count[key] += 1
             edge_tri[key] = (t[e], t[(e + 1) % 3], np.mean(t, axis=0))
     border = []
+    T = np.array([[t[0][[0, 2]], t[1][[0, 2]], t[2][[0, 2]]] for t in floor_tris])
+
+    def covered(pt):
+        p = np.array([pt[0], pt[2]])
+        a, b, c = T[:, 0], T[:, 1], T[:, 2]
+        cr = lambda u, v, w: (v[:, 0] - u[:, 0]) * (w[:, 1] - u[:, 1]) - (v[:, 1] - u[:, 1]) * (w[:, 0] - u[:, 0])
+        P = np.broadcast_to(p, a.shape)
+        d1, d2, d3 = cr(a, b, P), cr(b, c, P), cr(c, a, P)
+        return bool(np.any(((d1 >= 0) & (d2 >= 0) & (d3 >= 0)) | ((d1 <= 0) & (d2 <= 0) & (d3 <= 0))))
     for key, c in edge_count.items():
         if c != 1:
             continue
         a, b, ctr = edge_tri[key]
+        mid, ed = (a + b) / 2, b - a
+        out = np.array([ed[2], 0.0, -ed[0]])
+        if np.linalg.norm(out) < 1e-9:
+            continue
+        out /= np.linalg.norm(out)
+        if np.dot(out, ctr - mid) > 0:
+            out = -out
+        if covered(mid + out * 0.08):                          # sol voisin (ex. bandes d'un passage pieton sur la route)
+            continue
         lo, hi = yg - 0.5, yg + 2.0
         A0, B0, B1, A1 = np.array([a[0], lo, a[2]]), np.array([b[0], lo, b[2]]), np.array([b[0], hi, b[2]]), np.array([a[0], hi, a[2]])
         nrm = np.cross(B0 - A0, A1 - A0)
@@ -177,13 +195,34 @@ def auto_collision_triangles(polys, scale=mapobj.COLLISION_SCALE):
                                             "murs_de_bord": len(border)}
 
 
-def apply_collisions(name, dest, polys, mode):
+def user_collision(sc, scale=mapobj.COLLISION_SCALE):
+    """Triangles de collision dessines dans Blender (COL_WALL*/COL_FLOOR*) -> unites de collision ; (None si absents)."""
+    col = sc.get("collision") or {}
+
+    def conv(tris, up=False):
+        out = []
+        for t in tris:
+            P = [np.array(v) @ R_DS.T for v in t]
+            if up and np.cross(P[1] - P[0], P[2] - P[0])[1] < 0:
+                P = [P[0], P[2], P[1]]
+            out.append(tuple(tuple(p / scale * 4096) for p in P))
+        return out
+    return (conv(col["walls"]) if col.get("walls") else None), (conv(col["floors"], True) if col.get("floors") else None)
+
+
+def apply_collisions(name, dest, polys, mode, sc=None):
     d = pk_lib.block(mapobj.BCD, 36 * mapmod.map_key(name) + 10)
     head, groups, _ = bcd.read_bcd(d)
     if mode == "keep":
         print("collisions : conservees (celles de la map d'origine)")
         return
     walls, floors, info = auto_collision_triangles(polys)
+    uw, uf = user_collision(sc) if sc else (None, None)
+    src = []
+    for label, mine, auto in (("murs", uw, walls), ("sols", uf, floors)):
+        src.append(f"{label} : {'dessines dans Blender' if mine else 'automatiques'}")
+    walls, floors = uw or walls, uf or floors
+    print("collisions -", " ; ".join(src))
     groups[0] = bcd.group_from_triangles(groups[0].head_raw, walls)
     if len(groups) > 1:
         groups[1] = bcd.group_from_triangles(groups[1].head_raw, floors)
@@ -191,7 +230,7 @@ def apply_collisions(name, dest, polys, mode):
             g.verts, g.tris = [], []
     out = bcd.write_bcd(head, groups, recompute_bbox=True)
     mapmod.replace_block(mapobj.BCD, 36 * mapmod.map_key(dest) + 10, out, compress=False)
-    print(f"collisions : generees automatiquement (sol a y={info['niveau_du_sol']}, {info['faces_sol']} faces de sol, "
+    print(f"collisions : (sol a y={info['niveau_du_sol']}, {info['faces_sol']} faces de sol, "
           f"{info['faces_mur']} faces de mur, {info['murs_de_bord']} murs de bord) -> "
           f"{len(groups[0].tris)} triangles de murs, {len(groups[1].tris) if len(groups) > 1 else 0} de sols")
 
@@ -234,7 +273,7 @@ def import_scene(folder: Path, name: str, dest: str, collision="auto", merge=Tru
     m.header["bbox"] = tuple(max(-32768, min(32767, round(x * 4096))) for x in lo + [hi[i] - lo[i] for i in range(3)])
     out = bmd0write.write_bmd0(m, version=int.from_bytes(d0[6:8], "little"))
     mapmod.replace_block(mapobj.NSBMD, (36 * Kd + 22) * 100 + (key0 - (36 * mapmod.map_key(name) + 22) * 100), out)
-    apply_collisions(name, dest, polys, collision)
+    apply_collisions(name, dest, polys, collision, sc)
     npoly = sum(s[0] for s in stats)
     nvert = sum(s[1] for s in stats)
     flag = lambda v, lim: "  <-- DEPASSE la limite de la DS" if v > lim else ""

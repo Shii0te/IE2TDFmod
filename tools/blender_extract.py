@@ -10,6 +10,8 @@ scene.json : { "objects": [{name, matrix_world (16, ligne par ligne), vertices (
   c = couleurs de coin en entiers 0..31 (couleur sRGB * 31), uv = coordonnees Blender (v vers le haut).
 Les images utilisees sont ecrites en octets bruts RGBA 8 bits (largeur*hauteur*4) dans tex/<image>.rgba, ordre de lignes
 de Blender (la premiere ligne = le BAS de l'image).
+Collisions dessinees a part : objets nommes COL_WALL* (ou COL_MUR*) = murs, COL_FLOOR* (ou COL_SOL*) = sols (visibles ou non) ;
+leurs triangles sont ecrits dans scene.json["collision"]. Normales des murs vers le cote ou l'on marche.
 """
 import json
 import os
@@ -26,9 +28,25 @@ except NameError:
     OBJECTS = None
 
 os.makedirs(os.path.join(OUT, "tex"), exist_ok=True)
-objs = [o for o in bpy.context.scene.objects if o.type == "MESH" and o.visible_get()]
+COL_PREFIX = {"col_wall": "walls", "col_mur": "walls", "col_floor": "floors", "col_sol": "floors"}
+
+
+def col_kind(o):
+    n = o.name.lower()
+    return next((k for pre, k in COL_PREFIX.items() if n.startswith(pre)), None)
+
+
+col_objs = [o for o in bpy.context.scene.objects if o.type == "MESH" and col_kind(o)]
+objs = [o for o in bpy.context.scene.objects if o.type == "MESH" and o.visible_get() and not col_kind(o)]
 if OBJECTS:
-    objs = [o for o in bpy.data.objects if o.name in OBJECTS]
+    objs = [o for o in bpy.data.objects if o.name in OBJECTS and not col_kind(o)]
+collision = {"walls": [], "floors": []}
+for ob in col_objs:                                   # collisions dessinees a part : triangles en coordonnees monde Blender
+    m = ob.matrix_world
+    for p in ob.data.polygons:
+        vs = [m @ ob.data.vertices[i].co for i in p.vertices]
+        for k in range(1, len(vs) - 1):
+            collision[col_kind(ob)].append([list(vs[0]), list(vs[k]), list(vs[k + 1])])
 
 materials = {}
 images_done = set()
@@ -68,6 +86,6 @@ for ob in objs:
     out_objs.append({"name": ob.name, "matrix_world": [m[r][c] for r in range(4) for c in range(4)],
                      "vertices": [list(v.co) for v in me.vertices], "polys": polys})
 with open(os.path.join(OUT, "scene.json"), "w") as f:
-    json.dump({"objects": out_objs, "materials": materials}, f)
+    json.dump({"objects": out_objs, "materials": materials, "collision": collision}, f)
 result = {"objets": [o["name"] for o in out_objs], "polygones": sum(len(o["polys"]) for o in out_objs),
-          "materiaux": len(materials), "images": len(images_done), "dossier": OUT}
+          "materiaux": len(materials), "tri_murs": len(collision["walls"]), "tri_sols": len(collision["floors"]), "images": len(images_done), "dossier": OUT}
