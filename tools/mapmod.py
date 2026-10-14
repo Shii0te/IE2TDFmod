@@ -1,9 +1,10 @@
-"""
+﻿"""
 Modifie les ressources d'une map existante dans rom/extracted (archives .pkh/.pkb, blocs LZ10).
 
 Usage:
   python tools/mapmod.py tint <nom_map|K>   -> inverse rouge/bleu des palettes de textures (test visuel)
   python tools/mapmod.py restore            -> remet mr_nsbtx comme dans la ROM originale
+  python tools/mapmod.py exit <map> <id_enreg> <map_dest>  -> redirige une sortie (table de noms de mr_mbld, meme longueur de nom)
 Puis : python tools/build_rom.py rom/extracted rom/build/test_map.nds
 """
 import re
@@ -19,6 +20,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 EXTRACTED = Path("rom/extracted/data")
 ROM_ORIG = Path("rom/original/jeu.nds")
 NSBTX = "data_iz/model/obj/fr/mr_nsbtx"
+MBLD = "data_iz/script/fr/mr_mbld"
 
 
 def map_key(name: str) -> int:
@@ -34,14 +36,17 @@ def read_entries(pkh: bytes):
     return [struct.unpack_from("<III", pkh, 0x30 + 12 * i) for i in range(count)]
 
 
-def replace_block(base: str, key: int, new_plain: bytes):
+def replace_block(base: str, key: int, new_plain: bytes, compress: bool = True):
     """Remplace le bloc de `key` (nouveau bloc ajoute en fin de .pkb, entree du .pkh mise a jour)."""
     pkh = bytearray((EXTRACTED / (base + ".pkh")).read_bytes())
     pkb = bytearray((EXTRACTED / (base + ".pkb")).read_bytes())
     ents = read_entries(pkh)
     idx = next(i for i, (k, _, _) in enumerate(ents) if k == key)
-    raw = bytes(ndspy.lz10.compress(new_plain))
-    assert ndspy.lz10.decompress(raw) == new_plain
+    if compress:
+        raw = bytes(ndspy.lz10.compress(new_plain))
+        assert ndspy.lz10.decompress(raw) == new_plain
+    else:
+        raw = new_plain
     off = (len(pkb) + 15) & ~15
     pkb += b"\0" * (off - len(pkb)) + raw
     pkb += b"\0" * (((len(pkb) + 15) & ~15) - len(pkb))
@@ -54,7 +59,8 @@ def get_block(base: str, key: int) -> bytes:
     pkh = (EXTRACTED / (base + ".pkh")).read_bytes()
     pkb = (EXTRACTED / (base + ".pkb")).read_bytes()
     off, size = next((o, s) for k, o, s in read_entries(pkh) if k == key)
-    return ndspy.lz10.decompress(pkb[off:off + size])
+    raw = pkb[off:off + size]
+    return ndspy.lz10.decompress(raw) if raw[:1] == b"\x10" else bytes(raw)
 
 
 def tint_btx0(d: bytes) -> bytes:
@@ -90,6 +96,18 @@ def restore():
         print(f"  restaure {NSBTX}{ext}")
 
 
+def redirect_exit(src: str, rec_id: int, dest: str):
+    d = bytearray(get_block(MBLD, map_key(src)))
+    pat = re.compile(rb"(.{2})(.{2})\x14\x00\x00\x00(mr\d\d[a-z]\d\d)\x00", re.S)
+    for m in pat.finditer(bytes(d)):
+        if struct.unpack("<H", m[1])[0] == rec_id:
+            print(f"  {src} enreg. {rec_id} : {m[3].decode()} -> {dest}")
+            d[m.start(3):m.start(3) + 7] = dest.encode()
+            replace_block(MBLD, map_key(src), bytes(d), compress=False)
+            return
+    sys.exit("entree introuvable")
+
+
 if __name__ == "__main__":
     cmd = sys.argv[1]
     if cmd == "restore":
@@ -99,5 +117,10 @@ if __name__ == "__main__":
         K = int(arg) if arg.isdigit() else map_key(arg)
         replace_block(NSBTX, K, tint_btx0(get_block(NSBTX, K)))
         print(f"  textures de la map {arg} (K={K}) modifiees")
+    elif cmd == "exit":
+        redirect_exit(sys.argv[2], int(sys.argv[3]), sys.argv[4])
     else:
         sys.exit(__doc__)
+
+
+
