@@ -66,6 +66,15 @@ NEW_STATS = {           # profil milieu offensif Feu
     "Endurance": (12, 62, 2),
 }
 
+# Techniques (unitstat +0x2C) : (ID command.dat, niveau d'apprentissage), triees par niveau ; niveau 1 = connue au recrutement.
+# Voir tools/commands_dump.py. Choisies par l'utilisateur (milieu Feu).
+NEW_MOVES = [
+    (107, 1),    # Charge enflammee (ATT, Feu)
+    (385, 1),    # Tacle incendiaire (DEF, Feu)
+    (143, 20),   # Tornade de feu (TIR, Feu)
+    (323, 33),   # Course tempete (ATT, Feu)
+]
+
 TEMPLATE_INDEX = 912    # Olly Gammy : MF recrutable, apparence reutilisee
 NEW_INDEX = 2064        # premier slot libre (ID = 0)
 NEW_ID = 2931           # > dernier ID (2930) : unitbase/unitno doivent rester tries par ID croissant
@@ -285,6 +294,8 @@ def apply(team_mode):
         struct.pack_into("<HHH", us, o + 0x08, *NEW_PT)
         for g, stat in enumerate(STAT_ORDER):
             us[o + 0x10 + 4*g:o + 0x13 + 4*g] = bytes(NEW_STATS[stat])
+        for j, (move, lvl) in enumerate(NEW_MOVES):
+            struct.pack_into("<HH", us, o + 0x2C + 4*j, move, lvl)
         save(p, us)
 
     st = load(FILES[2])

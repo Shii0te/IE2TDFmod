@@ -191,6 +191,21 @@ Le script de scène (`eve.pkb`) lance le défi avec l'enregistrement `0c 20 03 0
 
 Hypothèse cohérente avec les deux : le jeu choisit les joueurs du défi dans l'équipe de la plage 101-270 qui contient le joueur recruté, pas (seulement) dans l'équipe passée par le script. Méthode retenue : ajouter le nouveau joueur dans un emplacement vide d'une équipe de défi existante (mode par défaut de `add_character.py`).
 
+## Techniques (`command.dat` + `command.STR`)
+
+`command.dat` = 512 enregistrements de 28 octets, indexés par l'ID de technique utilisé dans `unitstat +0x2C`. `command.STR` = réservoir de chaînes ; le nom est à `u16(+20) × 32` (outil : `tools/commands_dump.py`).
+
+| Offset | Contenu (déduit de techniques connues) |
+|--------|----------------------------------------|
+| +0 | type : 5 = ATT, 6 = DEF, 7 = TIR, 8 = gardien ? |
+| +4 | u16 coût en PT (probable) |
+| +6 | u16 puissance (probable) |
+| +8 | élément : 1 = Vent, 3 = Feu, 4 = Terre (2 = Bois ?) |
+| +10..12 | non nul = technique à plusieurs (partenaire requis ?) |
+| +20 | u16 position du nom / 32 |
+
+Plusieurs techniques existent en double (ex. Tornade de feu 143 et 453) ; utiliser l'ID le plus porté par les joueurs.
+
 ## Fichiers STR
 
 Format : entrées de taille fixe (unitbase.STR = 0x80 bytes/entrée). Contenu : descriptions texte des personnages en français.
