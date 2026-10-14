@@ -30,8 +30,10 @@ import pk_lib
 
 NSBMD = "data_iz/model/obj/fr/mr_nsbmd"
 NSBTX = "data_iz/model/obj/fr/mr_nsbtx"
+BCD = "data_iz/model/obj/fr/mr_bcd"
 LIMIT_POLYS = 2048
 LIMIT_VERTS = 6144
+COLLISION_SCALE = 8.0     # monde = sommet de collision (espace du modele) * 8 ; verifie visuellement sur mr02b07
 
 
 def models_of(name: str, extracted=False):
@@ -110,10 +112,24 @@ def export_map(name: str, outdir: Path):
             tbase += len(tkey)
             n_poly += len(mesh.polys)
             n_vert += sum(len(p) for p in mesh.polys)
+    # collisions : un objet par groupe (g0 = murs, g1 = sols d'apres mr02b07), triangles en coordonnees du monde
+    import bcd
+    _, groups, _ = bcd.read_bcd(pk_lib.block(BCD, 36 * K + 10))
+    mtl += ["newmtl collision", "Kd 1.0 0.2 0.2", "d 0.4", ""]
+    for gi, g in enumerate(groups):
+        if not g.verts:
+            continue
+        obj.append(f"o collision__g{gi}")
+        for x, y, z in g.verts:
+            obj.append(f"v {x / 4096 * COLLISION_SCALE:.5f} {y / 4096 * COLLISION_SCALE:.5f} {z / 4096 * COLLISION_SCALE:.5f}")
+        obj.append("usemtl collision")
+        for a, b, c, _ in g.tris:
+            obj.append(f"f {a + vbase} {b + vbase} {c + vbase}")
+        vbase += len(g.verts)
     (outdir / f"{name}.obj").write_text("\n".join(obj) + "\n")
     (outdir / f"{name}.mtl").write_text("\n".join(mtl))
     print(f"export : {outdir / (name + '.obj')} ; {n_poly} polygones (limite DS ~{LIMIT_POLYS}/image), "
-          f"{len(seen_mats)} materiaux, textures dans {outdir / 'tex'}")
+          f"{len(seen_mats)} materiaux, {len(groups)} groupe(s) de collision, textures dans {outdir / 'tex'}")
 
 
 # ------------------------------------------------------------------------------------------------ import
@@ -298,6 +314,8 @@ def import_map(name: str, obj_path: Path, dest: str | None = None, merge=True):
             m.header["bbox"] = tuple(max(-32768, min(32767, round(x * 4096))) for x in lo + [hi[i] - lo[i] for i in range(3)])
         out = bmd0write.write_bmd0(m, version=int.from_bytes(d[6:8], "little"))
         mapmod.replace_block(NSBMD, base_d + n, out)
+    import_collisions(name, dest, objs, pos)
+    used_objs |= {o for o in objs if o.startswith("collision__g")}
     extra = sorted(set(objs) - used_objs)
     print(f"import : {changed} piece(s) modifiee(s), {kept} inchangee(s), {missing} absente(s) de l'OBJ (conservees)")
     if extra:
@@ -305,6 +323,57 @@ def import_map(name: str, obj_path: Path, dest: str | None = None, merge=True):
     flag = lambda v, lim: "  <-- DEPASSE la limite de la DS" if v > lim else ""
     print(f"  total : {total_polys} polygones (limite ~{LIMIT_POLYS}){flag(total_polys, LIMIT_POLYS)}, "
           f"{total_verts} sommets envoyes (limite ~{LIMIT_VERTS}){flag(total_verts, LIMIT_VERTS)}")
+
+
+def import_collisions(name: str, dest: str, objs, pos):
+    """Reconstruit mr_bcd de la map de destination a partir des objets collision__g<N> de l'OBJ."""
+    import bcd
+    from collections import defaultdict
+    d = pk_lib.block(BCD, 36 * mapmod.map_key(name) + 10)
+    head, groups, _ = bcd.read_bcd(d)
+    changed = 0
+    for gi, g in enumerate(groups):
+        ob = objs.get(f"collision__g{gi}")
+        if ob is None:
+            continue
+        vmap, verts, tris = {}, [], []
+        for poly in ob["polys"]:
+            ids = []
+            for pi, _ in poly:
+                x, y, z, _c = pos[pi]
+                q = tuple(max(-32768, min(32767, int(round(c / COLLISION_SCALE * 4096)))) for c in (x, y, z))
+                if q not in vmap:
+                    vmap[q] = len(verts)
+                    verts.append(q)
+                ids.append(vmap[q])
+            for k in range(1, len(ids) - 1):                         # eventail pour les polygones de plus de 3 sommets
+                t = (ids[0], ids[k], ids[k + 1])
+                if len(set(t)) == 3:
+                    tris.append(t)
+        sig = lambda vs, ts: sorted(tuple(sorted(vs[i] for i in t)) for t in ts)
+        if sig(verts, tris) == sig(g.verts, [t[:3] for t in g.tris]):
+            continue                                                  # groupe inchange : conserve
+        weld = {}
+        key = [weld.setdefault(v, len(weld)) for v in verts]
+        edges = defaultdict(list)
+        for ti, t in enumerate(tris):
+            for e in range(3):
+                edges[frozenset((key[t[e]], key[t[(e + 1) % 3]]))].append(ti)
+        newtris = []
+        for ti, t in enumerate(tris):
+            nb = []
+            for e in range(3):
+                others = [o for o in edges[frozenset((key[t[e]], key[t[(e + 1) % 3]]))] if o != ti]
+                nb.append(others[0] if others else -1)
+            newtris.append((*t, struct.pack("<3h2h", *nb, 0, 0)))
+        g.verts, g.tris = verts, newtris
+        changed += 1
+    if not changed:
+        print("collisions : inchangees")
+        return
+    out = bcd.write_bcd(head, groups, recompute_bbox=True)
+    mapmod.replace_block(BCD, 36 * mapmod.map_key(dest) + 10, out, compress=False)
+    print(f"collisions : {changed} groupe(s) reconstruit(s) ({sum(len(g.tris) for g in groups)} triangles au total)")
 
 
 def _verts(piece):
