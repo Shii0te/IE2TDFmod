@@ -32,19 +32,66 @@ def pack_commands(cmds) -> bytes:
     return bytes(out)
 
 
+def quad_strips(quads):
+    """Regroupe des quadrilateres (anneaux de 4 sommets) en bandes. Renvoie des suites de sommets v0, v1, v2, ... :
+    le quadrilatere k de la bande est (v[2k], v[2k+1], v[2k+3], v[2k+2]). Deux quadrilateres voisins partagent une arete
+    parcourue en sens inverse ; le suivant doit contenir l'arete (v[2k] -> v[2k+1]) de la paire de sommets de queue."""
+    edge = {}
+    for qi, q in enumerate(quads):
+        for k in range(4):
+            edge[(q[k], q[(k + 1) % 4])] = (qi, k)
+    used = set()
+    strips = []
+
+    def grow(qi, rot, commit):
+        r = [quads[qi][(rot + j) % 4] for j in range(4)]
+        seq = [r[0], r[1], r[3], r[2]]
+        chain = [qi]
+        taken = {qi}
+        while True:
+            hit = edge.get((seq[-2], seq[-1]))
+            if hit is None or hit[0] in used or hit[0] in taken:
+                break
+            nq, k = hit
+            q = quads[nq]
+            s, t = q[(k + 2) % 4], q[(k + 3) % 4]
+            seq += [t, s]
+            chain.append(nq)
+            taken.add(nq)
+        if commit:
+            used.update(chain)
+        return seq, chain
+    for qi in range(len(quads)):
+        if qi in used:
+            continue
+        best = max((grow(qi, rot, False) for rot in range(4)), key=lambda x: len(x[1]))
+        # relance avec la meilleure rotation pour valider
+        rot = [r for r in range(4) if len(grow(qi, r, False)[1]) == len(best[1])][0]
+        seq, chain = grow(qi, rot, True)
+        strips.append(seq)
+    return strips
+
+
 def encode_mesh(mesh, with_color=True, with_normal=False) -> bytes:
     """mesh : bmd0.Mesh. Renvoie le flux GX d'une piece : les quadrilateres (mesh.polys de 4 sommets) restent des
-    quadrilateres (un polygone de la DS, pas deux), les triangles sont groupes en listes."""
+    quadrilateres (un polygone de la DS, pas deux) et sont rassembles en bandes (moins de sommets a envoyer) ;
+    les triangles sont groupes en listes."""
     cmds = []
     last = {"color": None, "uv": None, "normal": None}
     polys = mesh.polys if mesh.polys else mesh.tris
-    groups = [(1, [p for p in polys if len(p) == 4]), (0, [p for p in polys if len(p) == 3])]
     batches = []
-    for ptype, plist in groups:
-        for start in range(0, len(plist), MAX_TRIS_PER_BEGIN):
-            batches.append((ptype, plist[start:start + MAX_TRIS_PER_BEGIN]))
+    quads = [tuple(p) for p in polys if len(p) == 4]
+    if quads:
+        # une bande par commande BEGIN ; on limite la longueur pour rester raisonnable
+        for seq in quad_strips(quads):
+            for i in range(0, len(seq), 2 * MAX_TRIS_PER_BEGIN):
+                part = seq[i:i + 2 * MAX_TRIS_PER_BEGIN + (2 if i + 2 * MAX_TRIS_PER_BEGIN < len(seq) else 0)]
+                batches.append((3, [tuple(part)]))
+    tris = [p for p in polys if len(p) == 3]
+    for start in range(0, len(tris), MAX_TRIS_PER_BEGIN):
+        batches.append((0, tris[start:start + MAX_TRIS_PER_BEGIN]))
     for ptype, batch in batches:
-        cmds.append((0x40, [ptype]))                                # BEGIN_VTXS : 0 = triangles, 1 = quadrilateres
+        cmds.append((0x40, [ptype]))                                # BEGIN_VTXS : 0 triangles, 3 bande de quadrilateres
         for tri in batch:
             for i in tri:
                 if with_color:

@@ -1,0 +1,324 @@
+"""
+Passerelle Blender <-> map du jeu, au format OBJ (Blender conserve les quadrilateres a l'export OBJ).
+
+  python tools/mapobj.py export <map> <dossier>        ROM originale -> <dossier>/<map>.obj, .mtl, tex/*.png
+  python tools/mapobj.py import <map> <fichier.obj> [--dest <map_destination>]
+                                                        OBJ modifie -> modeles de la map (dans rom/extracted)
+
+Conventions (a ne pas changer dans Blender) :
+  - un objet par piece, nomme  <modele>__<piece>  (ex. mr02b07m01__polygon12) ; le suffixe .001 de Blender est ignore ;
+  - un materiau par texture (nom = materiau d'origine, ex. mr02b07t54) ;
+  - coordonnees du MONDE (modeles assembles comme dans le jeu), axes OBJ par defaut : Y vers le haut, -Z vers l'avant ;
+  - sommets : 'v x y z r g b' (couleur = eclairage precalcule du jeu), 'vt' en convention OBJ (v vers le haut).
+Une piece dont la geometrie n'a pas change est conservee octet pour octet (bandes de triangles d'origine comprises).
+"""
+import re
+import struct
+import sys
+from pathlib import Path
+
+import numpy as np
+
+sys.path.insert(0, str(Path(__file__).parent))
+import bmd0
+import bmd0scene
+import bmd0write
+import btx0
+import gxenc
+import mapmod
+import pk_lib
+
+NSBMD = "data_iz/model/obj/fr/mr_nsbmd"
+NSBTX = "data_iz/model/obj/fr/mr_nsbtx"
+LIMIT_POLYS = 2048
+LIMIT_VERTS = 6144
+
+
+def models_of(name: str, extracted=False):
+    """Modeles de la map : liste de (cle, octets, Model)."""
+    K = mapmod.map_key(name)
+    base = (36 * K + 22) * 100
+    out = []
+    if extracted:
+        pkh = (mapmod.EXTRACTED / (NSBMD + ".pkh")).read_bytes()
+        keys = [k for k, _, _ in mapmod.read_entries(pkh) if base < k < base + 100]
+        get = lambda k: mapmod.get_block(NSBMD, k)
+    else:
+        ents = pk_lib.entries(NSBMD)
+        keys = sorted(k for k in ents if base < k < base + 100)
+        get = lambda k: pk_lib.block(NSBMD, k, ents)
+    for k in keys:
+        d = get(k)
+        out.append((k, d, bmd0.read_bmd0(d)[0]))
+    return out
+
+
+def piece_world(mesh, M):
+    """Sommets d'un Mesh (espace stocke) -> monde."""
+    P = np.array([[*v, 1.0] for v in mesh.verts]).reshape(-1, 4)
+    return (P @ M.T)[:, :3] if len(P) else P[:, :3]
+
+
+# ------------------------------------------------------------------------------------------------ export
+
+def export_map(name: str, outdir: Path):
+    outdir = Path(outdir)
+    (outdir / "tex").mkdir(parents=True, exist_ok=True)
+    K = mapmod.map_key(name)
+    btx = btx0.Btx0(pk_lib.block(NSBTX, K))
+    tex_by_name = {t.name: t for t in btx.textures}
+    pal_by_name = {p.name: p for p in btx.palettes}
+    obj, mtl = [f"# map {name} (K={K}) - export de rom/original ; voir tools/mapobj.py", f"mtllib {name}.mtl"], []
+    seen_mats = {}
+    vbase = tbase = 1
+    n_poly = n_vert = 0
+    for key, d, m in models_of(name):
+        for dr in bmd0scene.draw_list(m):
+            piece, mat = m.pieces[dr["piece"]], m.materials[dr["material"]]
+            mesh = bmd0.decode_piece(piece.gpu)
+            W = piece_world(mesh, dr["matrix"])
+            tex = tex_by_name.get(mat.texture)
+            w, h = (tex.w, tex.h) if tex else (max(1, mat.width), max(1, mat.height))
+            if mat.name not in seen_mats:
+                seen_mats[mat.name] = mat.texture
+                if tex is not None:
+                    pal = pal_by_name.get(mat.palette)
+                    btx0.decode(btx, tex, pal).save(outdir / "tex" / f"{mat.texture}.png")
+                    mtl += [f"newmtl {mat.name}", "Kd 1.0 1.0 1.0", f"map_Kd tex/{mat.texture}.png", ""]
+                else:
+                    mtl += [f"newmtl {mat.name}", "Kd 0.8 0.8 0.8", ""]
+            # sommets soudes par (position, couleur) et UV par valeur
+            vkey, tkey, vlines, tlines, corner = {}, {}, [], [], []
+            for i, (x, y, z) in enumerate(W):
+                c = tuple(mesh.colors[i])
+                k = (round(x, 5), round(y, 5), round(z, 5), c)
+                if k not in vkey:
+                    vkey[k] = len(vkey)
+                    vlines.append(f"v {k[0]:.5f} {k[1]:.5f} {k[2]:.5f} {c[0] / 31:.4f} {c[1] / 31:.4f} {c[2] / 31:.4f}")
+                u, v = mesh.uvs[i]
+                t = (round(u / w, 5), round(1 - v / h, 5))
+                if t not in tkey:
+                    tkey[t] = len(tkey)
+                    tlines.append(f"vt {t[0]:.5f} {t[1]:.5f}")
+                corner.append((vkey[k], tkey[t]))
+            obj.append(f"o {m.name}__{piece.name}")
+            obj += vlines + tlines
+            obj.append(f"usemtl {mat.name}")
+            for poly in mesh.polys:
+                obj.append("f " + " ".join(f"{corner[i][0] + vbase}/{corner[i][1] + tbase}" for i in poly))
+            vbase += len(vkey)
+            tbase += len(tkey)
+            n_poly += len(mesh.polys)
+            n_vert += sum(len(p) for p in mesh.polys)
+    (outdir / f"{name}.obj").write_text("\n".join(obj) + "\n")
+    (outdir / f"{name}.mtl").write_text("\n".join(mtl))
+    print(f"export : {outdir / (name + '.obj')} ; {n_poly} polygones (limite DS ~{LIMIT_POLYS}/image), "
+          f"{len(seen_mats)} materiaux, textures dans {outdir / 'tex'}")
+
+
+# ------------------------------------------------------------------------------------------------ import
+
+def parse_obj(path: Path):
+    """-> {objet: {'material': str, 'polys': [[(pos, uv|None), ...]]}}, positions [(x,y,z,col|None)], uvs [(u,v)]."""
+    pos, uvs, objs = [], [], {}
+    cur, mat = None, None
+
+    def idx(s, n):
+        i = int(s)
+        return i - 1 if i > 0 else n + i
+    for line in Path(path).read_text(errors="replace").splitlines():
+        p = line.split()
+        if not p or p[0].startswith("#"):
+            continue
+        if p[0] == "v":
+            x, y, z = map(float, p[1:4])
+            col = tuple(float(c) for c in p[4:7]) if len(p) >= 7 else None
+            pos.append((x, y, z, col))
+        elif p[0] == "vt":
+            uvs.append((float(p[1]), float(p[2])))
+        elif p[0] in ("o", "g"):
+            cur = re.sub(r"\.\d{3}$", "", p[1])
+            objs.setdefault(cur, {"material": mat, "polys": []})
+        elif p[0] == "usemtl":
+            mat = p[1]
+            if cur:
+                objs[cur]["material"] = mat
+        elif p[0] == "f":
+            if cur is None:
+                cur = "sans_nom"
+                objs.setdefault(cur, {"material": mat, "polys": []})
+            corners = []
+            for tok in p[1:]:
+                f = tok.split("/")
+                corners.append((idx(f[0], len(pos)), idx(f[1], len(uvs)) if len(f) > 1 and f[1] else None))
+            objs[cur]["polys"].append(corners)
+    return objs, pos, uvs
+
+
+def canonical(poly):
+    """Anneau de sommets (tuples hachables) ramene a sa plus petite rotation."""
+    k = min(range(len(poly)), key=lambda i: poly[i])
+    return tuple(poly[k:] + poly[:k])
+
+
+def merge_triangles(polys, verts, uvs):
+    """Fusionne des paires de triangles qui partagent une arete en quadrilateres (un polygone de la DS au lieu de deux).
+    Conditions : meme plan, quadrilatere convexe, cartographie de texture affine. polys : tuples d'indices de sommets."""
+    P = np.array(verts, dtype=float)
+    U = np.array(uvs, dtype=float)
+    tris = [p for p in polys if len(p) == 3]
+    others = [p for p in polys if len(p) != 3]
+    edge = {}
+    for ti, t in enumerate(tris):
+        for e in range(3):
+            edge.setdefault((t[e], t[(e + 1) % 3]), []).append(ti)
+    used, quads = set(), []
+    for ti, t in enumerate(tris):
+        if ti in used:
+            continue
+        for e in range(3):
+            a, b, x = t[e], t[(e + 1) % 3], t[(e + 2) % 3]
+            for tj in edge.get((b, a), []):
+                if tj == ti or tj in used:
+                    continue
+                u = tris[tj]
+                y = u[([i for i in range(3) if u[i] == b][0] + 2) % 3]
+                ring = (a, y, b, x)
+                if _good_quad(ring, P, U):
+                    quads.append(ring)
+                    used |= {ti, tj}
+                    break
+            if ti in used:
+                break
+    rest = [t for i, t in enumerate(tris) if i not in used]
+    return others + quads + rest
+
+
+def _good_quad(ring, P, U):
+    q = P[list(ring)]
+    n = np.cross(q[1] - q[0], q[2] - q[0])
+    ln = np.linalg.norm(n)
+    if ln < 1e-12:
+        return False
+    n /= ln
+    if abs(np.dot(q[3] - q[0], n)) > 0.002:                        # pas plan (tolerance ~ 8 unites de quantification)
+        return False
+    for i in range(4):                                             # convexe, meme sens de rotation partout
+        if np.dot(np.cross(q[(i + 1) % 4] - q[i], q[(i + 2) % 4] - q[(i + 1) % 4]), n) <= 1e-12:
+            return False
+    # cartographie affine : l'UV du 4e sommet doit etre predite par les trois autres (coordonnees barycentriques)
+    A = np.array([q[1] - q[0], q[2] - q[0]]).T
+    coef, *_ = np.linalg.lstsq(A, q[3] - q[0], rcond=None)
+    uv = U[list(ring)]
+    pred = uv[0] + coef[0] * (uv[1] - uv[0]) + coef[1] * (uv[2] - uv[0])
+    return bool(np.abs(pred - uv[3]).max() <= 0.3)                 # 0,3 texel
+
+
+def import_map(name: str, obj_path: Path, dest: str | None = None, merge=True):
+    dest = dest or name
+    src_models = models_of(name)                          # structure d'origine (ROM originale)
+    objs, pos, uvs = parse_obj(obj_path)
+    Kd = mapmod.map_key(dest)
+    base_d = (36 * Kd + 22) * 100
+    total_polys = total_verts = changed = kept = missing = 0
+    changed_before = 0
+    used_objs = set()
+    btx = btx0.Btx0(pk_lib.block(NSBTX, mapmod.map_key(name)))
+    tex_by_name = {t.name: t for t in btx.textures}
+    for key, d, m in src_models:
+        n = key - (36 * mapmod.map_key(name) + 22) * 100
+        for dr in bmd0scene.draw_list(m):
+            pi = dr["piece"]
+            piece, mat = m.pieces[pi], m.materials[dr["material"]]
+            oname = f"{m.name}__{piece.name}"
+            mesh0 = bmd0.decode_piece(piece.gpu)
+            if oname not in objs:
+                missing += 1
+                total_polys += len(mesh0.polys)
+                total_verts += _verts(piece)
+                continue
+            used_objs.add(oname)
+            ob = objs[oname]
+            if ob["material"] not in (None, mat.name):
+                print(f"  ATTENTION {oname} : materiau {ob['material']} != {mat.name} (le materiau d'origine est conserve)")
+            tex = tex_by_name.get(mat.texture)
+            w, h = (tex.w, tex.h) if tex else (max(1, mat.width), max(1, mat.height))
+            Minv = np.linalg.inv(dr["matrix"])
+            stored = {}                                   # cle de sommet -> index dans le nouveau Mesh
+            verts, uv_l, col_l = [], [], []
+            orig_color = {}
+            W0 = piece_world(mesh0, dr["matrix"])
+            for i, (x, y, z) in enumerate(W0):
+                orig_color[(round(x * 512), round(y * 512), round(z * 512), tuple(round(c * 16) for c in mesh0.uvs[i]))] = mesh0.colors[i]
+
+            def vertex(c):
+                pi_, ti_ = c
+                x, y, z, col = pos[pi_]
+                s = (Minv @ np.array([x, y, z, 1.0]))[:3]
+                sq = tuple(int(round(float(v) * 4096)) for v in s)
+                u, v = uvs[ti_] if ti_ is not None else (0.0, 0.0)
+                uq = (int(round(u * w * 16)), int(round((1 - v) * h * 16)))
+                ck = (round(x * 512), round(y * 512), round(z * 512), uq)
+                if col is not None:
+                    colr = tuple(max(0, min(31, int(round(c * 31)))) for c in col)
+                else:
+                    colr = orig_color.get(ck, (31, 31, 31))
+                k = (sq, uq, colr)
+                if k not in stored:
+                    stored[k] = len(verts)
+                    verts.append(tuple(q / 4096 for q in sq))
+                    uv_l.append((uq[0] / 16, uq[1] / 16))
+                    col_l.append(colr)
+                return stored[k]
+            polys = [tuple(vertex(c) for c in poly) for poly in ob["polys"]]
+            sig = lambda vs, us, ps: sorted(canonical([(tuple(int(round(c * 4096)) for c in vs[i]),
+                                                         tuple(int(round(c * 16)) for c in us[i])) for i in p]) for p in ps)
+            if sig(verts, uv_l, polys) == sig(mesh0.verts, mesh0.uvs, mesh0.polys):
+                kept += 1                                   # piece inchangee : on garde le flux GX d'origine
+                total_polys += len(mesh0.polys)
+                total_verts += _verts(piece)
+                continue
+            if merge:
+                polys = merge_triangles(polys, verts, uv_l)
+            mesh_new = bmd0.Mesh(verts, uv_l, col_l, [(0, 0, 1)] * len(verts), [], polys)
+            for p in polys:
+                mesh_new.tris += [tuple(p)] if len(p) == 3 else [(p[0], p[1], p[2]), (p[0], p[2], p[3])]
+            piece.gpu = gxenc.encode_mesh(mesh_new, with_color=True, with_normal=False)
+            changed += 1
+            total_polys += len(polys)
+            total_verts += _verts(piece)
+        if changed == changed_before:                      # aucune piece modifiee : le bloc du clone reste identique a l'original
+            continue
+        changed_before = changed
+        m.header["counts"] = bmd0write.count_prims(m.pieces)
+        ptsall = [pt for dr in bmd0scene.draw_list(m) for pt in bmd0.decode_piece(m.pieces[dr["piece"]].gpu).verts]
+        if ptsall:
+            lo = [min(v[i] for v in ptsall) for i in range(3)]
+            hi = [max(v[i] for v in ptsall) for i in range(3)]
+            m.header["bbox"] = tuple(max(-32768, min(32767, round(x * 4096))) for x in lo + [hi[i] - lo[i] for i in range(3)])
+        out = bmd0write.write_bmd0(m, version=int.from_bytes(d[6:8], "little"))
+        mapmod.replace_block(NSBMD, base_d + n, out)
+    extra = sorted(set(objs) - used_objs)
+    print(f"import : {changed} piece(s) modifiee(s), {kept} inchangee(s), {missing} absente(s) de l'OBJ (conservees)")
+    if extra:
+        print(f"  objets de l'OBJ ignores (pas de piece correspondante, creation de pieces non geree) : {extra[:6]}")
+    flag = lambda v, lim: "  <-- DEPASSE la limite de la DS" if v > lim else ""
+    print(f"  total : {total_polys} polygones (limite ~{LIMIT_POLYS}){flag(total_polys, LIMIT_POLYS)}, "
+          f"{total_verts} sommets envoyes (limite ~{LIMIT_VERTS}){flag(total_verts, LIMIT_VERTS)}")
+
+
+def _verts(piece):
+    return sum(1 for op, _ in bmd0.gx_commands(piece.gpu) if op in (0x23, 0x24, 0x25, 0x26, 0x27, 0x28))
+
+
+if __name__ == "__main__":
+    if len(sys.argv) < 4:
+        sys.exit(__doc__)
+    cmd, name = sys.argv[1], sys.argv[2]
+    if cmd == "export":
+        export_map(name, Path(sys.argv[3]))
+    elif cmd == "import":
+        dest = sys.argv[sys.argv.index("--dest") + 1] if "--dest" in sys.argv else None
+        import_map(name, Path(sys.argv[3]), dest, merge="--no-merge" not in sys.argv)
+    else:
+        sys.exit(__doc__)
