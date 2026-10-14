@@ -22,8 +22,13 @@ def run(*a):
 
 run("tools/clonemap.py", src, clone)
 print(run("tools/scene_import.py", scene, src, "--dest", clone))
-run("tools/mapmod.py", "door", clone, "8", "0", "0", "-23.5")
-run("tools/mapmod.py", "door", clone, "10", "2.5", "0", "-23.5")
+# seule sortie du clone : en bas de la rue (z=+23.5), vers la vallee enneigee (arrivee juste au sud de sa porte 8)
+run("tools/mapmod.py", "door", clone, "8", "0", "0", "23.5")
+# zones/objets de la map d'origine (PNJ, coffres, menu de bord de ville...) : parques loin de la nouvelle rue (enregistrements 0x4020)
+for rec in range(12, 33, 2):
+    run("tools/mapmod.py", "zone", clone, str(rec), "0", "-1", "90")
+run("tools/mapmod.py", "exit", clone, "8", "mr10b05")
+run("tools/mapmod.py", "spawn", clone, "8", "61440", "0", "-120832")
 run("tools/mapmod.py", "exit", "mr10b05", "8", clone)
 run("tools/mapmod.py", "spawn", "mr10b05", "8", "-122", "0", "78467")
 print(run("tools/build_rom.py", "rom/extracted", "rom/build/test_ma_map.nds").splitlines()[-1])
