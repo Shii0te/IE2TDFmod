@@ -76,6 +76,8 @@ Test : Luca avec +0x44 d'Axel, +0x48 de Steve Eagle, +0x4A de Mark Evans.
 
 Le corps du modèle 3D (veste bleue à éclair jaune) ne dépend pas de ces champs (tenue par défaut ou de l'équipe).
 
+`data_iz/pic3d/ih.pkh` (entrées de 8 octets) = **icônes de liste**, indexées par la valeur de +0x44. 16 valeurs y existent sans être utilisées par aucun personnage (2203-2211, 2421-2423, 2473-2475, 9999). Testé en jeu avec 2203 et 2204 : seule l'icône (un casque gris) existe ; portrait vide et modèle 3D sans tête → visages coupés **incomplets**, inutilisables. Les archives du portrait et de la tête 3D ne sont pas encore identifiées (elles n'utilisent pas la valeur brute de +0x44 comme clé).
+
 ### Champ POSITION (unitbase.dat entry offset +0x55 = stats+0x15) — CONFIRMÉ
 
 | Valeur | Poste affiché |
