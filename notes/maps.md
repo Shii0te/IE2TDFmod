@@ -6,6 +6,8 @@ Outil : `python tools/map_info.py <K>` liste toutes les ressources d'une map (RO
 
 - Nom : `mrAAxNN` (AA = région 01-17, x = `b` extérieur / `i` intérieur / `d` donjon..., NN = numéro). Ex. `mr02b05`. 210 maps.
 - Clé numérique **K** (4707 … 358203). Exemples vérifiés : `mr01b07` = 4707, `mr01i27` = 5427, `mr01i29` = 5429, `mr02b02` = **8302** (script `mdjd` de 8302 cite `mr02b02m01.imd`…). Hypothèse : K = 100 × (préfixe de groupe) + NN (47 pour mr01b, 54 pour mr01i, 83 pour mr02b) ; à confirmer pour les autres groupes.
+- **Règle nom → K (vérifiée sur les 210 maps, `tools/map_names.py`)** : `K = 100 × (11 + 36 × AA + L) + NN`, avec AA = région (2 chiffres), `L = ord(lettre) − ord('b')` (b = 0, d = 2, i = 7), NN = numéro. Ex. `mr02b05` → 100×(11+72+0)+5 = 8305 ; `mr16i03` → 59403 ; `mr99b01` → 357501. Les régions sont espacées de 3 600 (36 lettres possibles par région). Une nouvelle map peut donc prendre un nom libre (ex. `mr98b01` → K = 353 901) et ses clés se calculent.
+- Deux maps (9003 et 9013) citent deux noms dans leur `mdjd` (mr02i03/mr02i14 et mr02i01/mr02i13) : ces scripts référencent aussi une map voisine.
 - `data_iz/logic/mapidx.dat` : 512 entrées de 12 octets `(nom 8 octets nul-terminé, u16 A, u16 B)` ; 192 maps nommées. Rôle de A (1180, 1450…) et B (45-101) non identifié ; chargé en mémoire par `FUN_020c0700` (aucun appel direct trouvé).
 - Les scripts d'événements citent la map par son nom (`mr02b05` dans le bloc `evet`) et par un entier (`MapSetting : %8d`, probablement K).
 
