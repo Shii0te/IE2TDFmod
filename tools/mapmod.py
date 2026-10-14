@@ -6,8 +6,9 @@ Usage:
   python tools/mapmod.py restore            -> remet mr_nsbtx comme dans la ROM originale
   python tools/mapmod.py exit <map> <id_enreg> <map_dest>  -> redirige une sortie (table de noms de mr_mbld, meme longueur de nom)
   python tools/mapmod.py spawn <map> <id_enreg> <x> <y> <z> -> point d'arrivee (dans la map de destination) d'un objet de sortie 0x4027
-  python tools/mapmod.py door <map> <id_enreg> <x> <y> <z>  -> position (unites du monde) d'une porte / objet de sortie 0x4027 (voir map_doors.py)
+  python tools/mapmod.py door <map> <id_enreg> <x> <y> <z> [lx ly lz]  -> position (+ taille) (unites du monde) d'une porte / objet de sortie 0x4027 (voir map_doors.py)
   python tools/mapmod.py zone <map> <id_enreg> <x> <y> <z>  -> position d'une zone de declenchement (enreg. 0x4020, ex. menu de bord de ville)
+  python tools/mapmod.py npc-park <map> <x> <z>  -> deplace la position des PNJ du bloc mrobj de la map
 Puis : python tools/build_rom.py rom/extracted rom/build/test_map.nds
 """
 import re
@@ -130,7 +131,7 @@ def set_spawn(src: str, rec_id: int, xyz):
     sys.exit("enregistrement 0x4027 introuvable")
 
 
-def set_door(src: str, rec_id: int, xyz):
+def set_door(src: str, rec_id: int, xyz, size=None):
     """Champs f0..f2 d'un enregistrement 0x4027 = position de la porte (unites du monde, 4096 = 1 unite)."""
     d = bytearray(get_block(MBLD, map_key(src)))
     o = 0x20
@@ -143,11 +144,34 @@ def set_door(src: str, rec_id: int, xyz):
             old = struct.unpack_from("<3i", d, base)
             new = [round(float(v) * 4096) for v in xyz]
             struct.pack_into("<3i", d, base, *new)
+            if size:
+                struct.pack_into("<3i", d, base + 12, *[round(float(v) * 4096) for v in size])
             print(f"  {src} enreg. {rec_id} : porte {tuple(round(x / 4096, 2) for x in old)} -> {tuple(round(x / 4096, 2) for x in new)}")
             replace_block(MBLD, map_key(src), bytes(d), compress=False)
             return
         o += ln
     sys.exit("enregistrement 0x4027 introuvable")
+
+
+MROBJ = "data_iz/script/mrobj"
+
+
+def park_mrobj(src: str, x: float, z: float):
+    """Bloc mrobj d'une map : les triplets (x, 0, z) en flottants (position d'un PNJ, ex. -19.5 0 -25.57) sont remplaces par (x, 0, z)."""
+    d = bytearray(get_block(MROBJ, map_key(src)))
+    ok = lambda v: 0.01 < abs(v) < 200
+    n = 0
+    for o in range(0, len(d) - 8, 4):
+        a, b, c = struct.unpack_from("<fff", d, o)
+        if ok(a) and b == 0 and ok(c):
+            struct.pack_into("<ff", d, o, x, 0.0)
+            struct.pack_into("<f", d, o + 8, z)
+            print(f"  {src} mrobj +{o} : ({a:.2f}, {c:.2f}) -> ({x}, {z})")
+            n += 1
+    if n:
+        replace_block(MROBJ, map_key(src), bytes(d), compress=False)
+    else:
+        print("  aucune position trouvee")
 
 
 def set_zone(src: str, rec_id: int, xyz):
@@ -183,10 +207,13 @@ if __name__ == "__main__":
         set_spawn(sys.argv[2], int(sys.argv[3]), [int(a) for a in sys.argv[4:7]])
     elif cmd == "exit":
         redirect_exit(sys.argv[2], int(sys.argv[3]), sys.argv[4])
+    elif cmd == "npc-park":
+        park_mrobj(sys.argv[2], float(sys.argv[3]), float(sys.argv[4]))
     elif cmd == "zone":
         set_zone(sys.argv[2], int(sys.argv[3]), [float(a) for a in sys.argv[4:7]])
     elif cmd == "door":
-        set_door(sys.argv[2], int(sys.argv[3]), [float(a) for a in sys.argv[4:7]])
+        set_door(sys.argv[2], int(sys.argv[3]), [float(a) for a in sys.argv[4:7]],
+                 [float(a) for a in sys.argv[7:10]] if len(sys.argv) >= 10 else None)
     else:
         sys.exit(__doc__)
 

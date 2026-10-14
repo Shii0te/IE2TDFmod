@@ -23,7 +23,8 @@ def run(*a):
 run("tools/clonemap.py", src, clone)
 print(run("tools/scene_import.py", scene, src, "--dest", clone))
 # seule sortie du clone : en bas de la rue (z=+23.5), vers la vallee enneigee (arrivee juste au sud de sa porte 8)
-run("tools/mapmod.py", "door", clone, "8", "0", "0", "23.5")
+run("tools/mapmod.py", "door", clone, "8", "0", "0", "22.5", "24", "4", "3")      # porte sur toute la largeur de la rue
+run("tools/mapmod.py", "npc-park", clone, "0", "90")
 # zones/objets de la map d'origine (PNJ, coffres, menu de bord de ville...) : parques loin de la nouvelle rue (enregistrements 0x4020)
 for rec in range(12, 33, 2):
     run("tools/mapmod.py", "zone", clone, str(rec), "0", "-1", "90")
