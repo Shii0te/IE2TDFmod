@@ -137,6 +137,36 @@ Entrées notables confirmées :
 
 ---
 
+### Champs de recrutement de `usearch.dat` (lus par la routine de recherche, overlay 0 vers 0x02117CAC)
+
+| Offset | Rôle (déduit du code, à confirmer en jeu) |
+|--------|-------------------------------------------|
+| +0x28 | élément (comparé au filtre de recherche) |
+| +0x2A | ID du joueur |
+| +0x2C | code d'action / niveau requis. Valeurs 0xDD..0xE6 = catégorie spéciale (test d'un bit lié au joueur), 0xCA..0xD4 et 0xD7 traités à part |
+| +0x2D | filtre (catégorie) |
+| +0x2E | **zone** de rencontre (1 = Tokyo, cf. `BinderData_AREA.dat`) ; copiée dans l'enregistrement de recherche |
+| +0x2F | filtre |
+| +0x30 | filtre |
+| +0x31 | drapeaux : bits 0x04 et 0x08 = conditions supplémentaires |
+| +0x34 | **clé de recrutement = 0x015EF3C0 + ID** (vérifié sur les 2 063 entrées réelles). La routine la range dans l'enregistrement du joueur choisi ; une clé fausse (celle de l'ancien occupant de l'entrée) fait que rien ne se passe après le OK. |
+
+Quand un joueur est choisi, le jeu écrit un enregistrement de 12 octets : clé (+0), ID (+4), zone (+6), code +0x2C (+8).
+
+### Scripts et dialogues de recrutement (par joueur)
+
+Chaque joueur recrutable a un bloc dans `data_iz/script/fr/evet.pkb` (textes) **et** dans `eve.pkb` (script de scène, format « SSD »), retrouvés par la clé de `usearch +0x34`. Le bloc `evet` d'Olly contient notamment « %s vous rejoint! », les réponses du joueur et la phrase de Hillman « D'après ce qu'on m'a dit, %s serait vers la balançoire dans le quartier résidentiel » (`%s` = nom court). Sans ces blocs, le OK de l'écran de confirmation ne fait rien (vérifié en jeu avec Luca).
+
+Format `.pkh` : en-tête de 0x30 octets (+0x10 = taille du pkh, +0x16 = u16 nombre d'entrées), puis N entrées de 12 octets `(clé u32, offset u32, taille u32)` **triées par clé**, puis une entrée `FFFFFFFF×3`. Les blocs du `.pkb` sont contigus, alignés sur 16 octets, compressés en LZ10 (`ndspy.lz10`). Les blocs d'Olly ne contiennent ni son ID ni sa clé : une copie brute sous une autre clé est valide. `tools/pk_lib.py` les lit.
+
+### Équipes de défi (`data_iz/logic/fr/team.pkh` + `team.pkb`)
+
+Format différent des archives de scripts : `team.pkh` = en-tête de 0x30 octets (+0x10 u16 taille du pkh, +0x16 u16 nombre d'équipes, +0x1C = 320) puis N clés u32 triées et une entrée `FFFFFFFF×3`. `team.pkb` = N enregistrements **fixes de 320 octets, non compressés**, dans le même ordre que les clés (305 équipes à l'origine).
+
+Enregistrement : +0x00 nom de l'équipe (32 o), +0x20 u16 clé de l'équipe (répétée), puis à partir de +0x40 des emplacements de 8 octets `(ID joueur u16, n° u8, n° u8, 4 octets nuls)`. L'équipe 127 « Kickers Éclairs » (défi d'Olly) contient les IDs 902, **979**, 904-909.
+
+Le script de scène (`eve.pkb`) lance le défi avec l'enregistrement `0c 20 03 01 11 01 00 00` suivi de la **clé d'équipe sur 4 octets** (2 occurrences chez Olly, chez 947 joueurs sur 1 587). `add_character.py` crée l'équipe 700 (copie de 127 avec Luca à la place d'Olly) et redirige ces deux appels.
+
 ## Fichiers STR
 
 Format : entrées de taille fixe (unitbase.STR = 0x80 bytes/entrée). Contenu : descriptions texte des personnages en français.

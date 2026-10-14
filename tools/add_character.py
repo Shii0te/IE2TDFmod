@@ -4,6 +4,10 @@ Ajoute un nouveau personnage dans un slot libre (ID = 0) et le rend recrutable.
 ROM (rom/extracted) :
   unitbase.dat[NEW_INDEX]  : nom + bloc stats du template, ID (+0x42) = NEW_ID
   unitno.dat[NEW_INDEX]    : NEW_ID (table index -> ID, u16)
+  uschool.dat[NEW_INDEX]   : ecole du template (1 octet)
+  evet/eve .pkh+.pkb       : blocs texte + script du template copies sous la cle du nouveau joueur
+  team.pkh+.pkb            : equipe de defi du template copiee avec le nouveau joueur a la place du template ;
+                             les appels de match du script eve copie pointent vers cette equipe
   unitstat.dat[NEW_INDEX]  : stats du template (logic/fr et logic01/fr)
   unitbase.STR[NEW_INDEX]  : description
   usearch.dat[USEARCH_SLOT]: entree de recherche reutilisee, pointe vers NEW_ID
@@ -14,9 +18,11 @@ Usage:
   python tools/add_character.py           -> applique
   python tools/add_character.py --restore -> remet les fichiers touches comme dans la ROM originale
 """
+import struct
 import sys
 from pathlib import Path
 
+import ndspy.lz10
 import ndspy.rom
 
 sys.path.insert(0, str(Path(__file__).parent))
@@ -32,6 +38,8 @@ NEW_INDEX = 2064        # premier slot libre (ID = 0)
 NEW_ID = 2931           # > dernier ID (2930) : unitbase/unitno doivent rester tries par ID croissant
 USEARCH_SLOT = 292      # entree de recherche du PNJ "Chat" (jamais recherchable)
 
+SEARCH_KEY_BASE = 0x015EF3C0   # usearch +0x34 = base + ID pour tous les joueurs (verifie sur Mark, Axel, Olly, mysterieux)
+
 SAVE_OUT = Path("saves/test_luca.sav")
 
 ROM_ORIG = Path("rom/original/jeu.nds")
@@ -43,7 +51,19 @@ FILES = [
     "data_iz/logic/fr/usearch.dat",
     "data_iz/logic01/fr/unitstat.dat",
     "data_iz/logic/fr/unitno.dat",
+    "data_iz/logic/fr/uschool.dat",
+    "data_iz/script/fr/evet.pkh",
+    "data_iz/script/fr/evet.pkb",
+    "data_iz/script/fr/eve.pkh",
+    "data_iz/script/fr/eve.pkb",
+    "data_iz/logic/fr/team.pkh",
+    "data_iz/logic/fr/team.pkb",
 ]
+TEAM_RECORD = 320
+TEMPLATE_TEAM_KEY = 127 # equipe de defi d'Olly (Kickers Eclairs)
+NEW_TEAM_KEY = 700      # > derniere cle d'equipe (637) : team.pkh est trie
+MATCH_PATTERN = bytes.fromhex("0c200301" "11010000")   # enregistrement 'lancer le match' ; la cle d'equipe suit sur 4 octets
+PK_ARCHIVES = ["data_iz/script/fr/evet", "data_iz/script/fr/eve"]   # textes / scripts de scene par joueur
 UB, US, STR, SR = 96, 80, 128, 56
 
 
@@ -61,6 +81,77 @@ def load(p):
 def save(p, data):
     (EXTRACTED / p).write_bytes(data)
     print(f"  patche {p}")
+
+
+def add_team(template_team_key, new_team_key, old_id, new_id):
+    """Copie l'equipe template (enregistrement de 320 octets) sous new_team_key en remplacant old_id par new_id."""
+    pkh = load("data_iz/logic/fr/team.pkh")
+    pkb = load("data_iz/logic/fr/team.pkb")
+    n = struct.unpack_from("<H", pkh, 0x16)[0]
+    keys = [struct.unpack_from("<I", pkh, 0x30 + 4*i)[0] for i in range(n)]
+    if new_team_key in keys or new_team_key < keys[-1]:
+        sys.exit("Cle d'equipe invalide (deja presente ou pas superieure a la derniere).")
+    r = keys.index(template_team_key)
+    rec = bytearray(pkb[r*TEAM_RECORD:(r+1)*TEAM_RECORD])
+    struct.pack_into("<H", rec, 32, new_team_key)           # numero de l'equipe, repete dans l'enregistrement
+    slots = [i for i in range(64, TEAM_RECORD - 7, 8) if struct.unpack_from("<H", rec, i)[0] == old_id]
+    if len(slots) != 1:
+        sys.exit(f"ID {old_id} trouve {len(slots)} fois dans l'equipe {template_team_key}.")
+    struct.pack_into("<H", rec, slots[0], new_id)
+    pkb += rec
+    pkh[0x30 + 4*n:0x30 + 4*n + 4] = struct.pack("<I", new_team_key)
+    pkh[0x30 + 4*(n+1):0x30 + 4*(n+1) + 12] = b"\xff" * 12
+    struct.pack_into("<H", pkh, 0x16, n + 1)
+    struct.pack_into("<H", pkh, 0x10, len(pkh))
+    save("data_iz/logic/fr/team.pkh", pkh)
+    save("data_iz/logic/fr/team.pkb", pkb)
+
+
+def point_matches_to_team(d, old_team, new_team):
+    """Remplace la cle d'equipe dans les enregistrements 'lancer le match' d'un script decompresse."""
+    d = bytearray(d)
+    n = 0
+    for i in range(len(d) - 12):
+        if d[i:i+8] == MATCH_PATTERN and struct.unpack_from("<I", d, i + 8)[0] == old_team:
+            struct.pack_into("<I", d, i + 8, new_team)
+            n += 1
+    if not n:
+        sys.exit("Aucun appel de match vers l'equipe template dans le script.")
+    print(f"  {n} appel(s) de match redirige(s) vers l'equipe {new_team}")
+    return bytes(d)
+
+
+def add_pk_block(base, template_key, new_key, transform=None):
+    """Copie le bloc de template_key dans l'archive .pkh/.pkb sous new_key (pkh trie par cle).
+    transform(donnees_decompressees) -> octets : modifie le bloc avant recompression LZ10."""
+    pkh = load(base + ".pkh")
+    pkb = load(base + ".pkb")
+    count = struct.unpack_from("<H", pkh, 0x16)[0]
+    ents = [struct.unpack_from("<III", pkh, 0x30 + 12*i) for i in range(count)]
+    if any(k == new_key for k, _, _ in ents):
+        sys.exit(f"{base}: cle {new_key:#x} deja presente.")
+    off, size = next((o, s) for k, o, s in ents if k == template_key)
+    raw = bytes(pkb[off:off+size])
+    if transform:
+        plain = ndspy.lz10.decompress(raw)
+        new_plain = transform(plain)
+        raw = bytes(ndspy.lz10.compress(new_plain))
+        assert ndspy.lz10.decompress(raw) == new_plain
+        size = len(raw)
+
+    new_off = (len(pkb) + 15) & ~15
+    pkb += b"\0" * (new_off - len(pkb)) + raw
+    pkb += b"\0" * (((len(pkb) + 15) & ~15) - len(pkb))
+
+    ents.append((new_key, new_off, size))
+    ents.sort()
+    body = b"".join(struct.pack("<III", *e) for e in ents)
+    pkh[0x30:0x30 + 12*(count + 1)] = body
+    pkh[0x30 + 12*(count + 1):0x30 + 12*(count + 2)] = b"\xff" * 12
+    struct.pack_into("<I", pkh, 0x10, len(pkh))
+    struct.pack_into("<H", pkh, 0x16, count + 1)
+    save(base + ".pkh", pkh)
+    save(base + ".pkb", pkb)
 
 
 def restore():
@@ -90,6 +181,10 @@ def apply():
     no[NEW_INDEX*2:NEW_INDEX*2+2] = NEW_ID.to_bytes(2, "little")
     save(FILES[5], no)
 
+    sc = load(FILES[6])   # 1 octet par index : ecole/equipe d'appartenance (0 = aucune)
+    sc[NEW_INDEX] = sc[TEMPLATE_INDEX]
+    save(FILES[6], sc)
+
     for p in (FILES[1], FILES[4]):
         us = load(p)
         us[NEW_INDEX*US:(NEW_INDEX+1)*US] = us[TEMPLATE_INDEX*US:(TEMPLATE_INDEX+1)*US]
@@ -108,7 +203,15 @@ def apply():
     sr[o+0x20:o+0x34] = sr[t+0x20:t+0x34]          # flag + conditions du template
     sr[o+0x28:o+0x2A] = ELEMENT.to_bytes(2, "little")
     sr[o+0x2A:o+0x2C] = NEW_ID.to_bytes(2, "little")
+    sr[o+0x34:o+0x38] = (SEARCH_KEY_BASE + NEW_ID).to_bytes(4, "little")   # cle utilisee apres le OK du recrutement
     save(FILES[3], sr)
+
+    tmpl_id = ids[TEMPLATE_INDEX]
+    tmpl_key = SEARCH_KEY_BASE + tmpl_id
+    add_team(TEMPLATE_TEAM_KEY, NEW_TEAM_KEY, tmpl_id, NEW_ID)
+    add_pk_block(PK_ARCHIVES[0], tmpl_key, SEARCH_KEY_BASE + NEW_ID)
+    add_pk_block(PK_ARCHIVES[1], tmpl_key, SEARCH_KEY_BASE + NEW_ID,
+                 transform=lambda d: point_matches_to_team(d, TEMPLATE_TEAM_KEY, NEW_TEAM_KEY))
 
     sav = bytearray(SAVE_SRC.read_bytes())
     if not crc_ok(sav):
