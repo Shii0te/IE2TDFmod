@@ -71,8 +71,8 @@ NEW_STATS = {           # profil milieu offensif Feu
 NEW_MOVES = [
     (107, 1),    # Charge enflammee (ATT, Feu)
     (385, 1),    # Tacle incendiaire (DEF, Feu)
-    (143, 20),   # Tornade de feu (TIR, Feu)
-    (323, 33),   # Course tempete (ATT, Feu)
+    (143, 9),    # Tornade de feu (TIR, Feu) : niveau 9 = juste apres le niveau de recrutement (8)
+    (323, 9),    # Course tempete (ATT, Feu)
 ]
 
 TEMPLATE_INDEX = 912    # Olly Gammy : MF recrutable, apparence reutilisee
