@@ -64,6 +64,18 @@ Valeurs mesurées pour 4 personnages connus :
 +0x1F       01       02        03       0A       (= PlayerID+1)
 ```
 
+### Champs d'apparence — test en jeu (2026-10-14)
+
+Test : Luca avec +0x44 d'Axel, +0x48 de Steve Eagle, +0x4A de Mark Evans.
+
+| Offset entrée | Rôle |
+|---------------|------|
+| +0x44 (u16) | **Visage** : portrait, icône de liste, tête du modèle 3D (donc aussi en match). Vaut souvent l'ID du joueur. |
+| +0x48 (u16) | **Sprite hors match** (personnage sur le terrain). Partagé entre de nombreux PNJ (648 valeurs distinctes). |
+| +0x4A (u16) | Aucun effet visible observé (voix ? autre ?). Vaut presque toujours l'ID. |
+
+Le corps du modèle 3D (veste bleue à éclair jaune) ne dépend pas de ces champs (tenue par défaut ou de l'équipe).
+
 ### Champ POSITION (unitbase.dat entry offset +0x55 = stats+0x15) — CONFIRMÉ
 
 | Valeur | Poste affiché |
@@ -179,7 +191,7 @@ Format `.pkh` : en-tête de 0x30 octets (+0x10 = taille du pkh, +0x16 = u16 nomb
 
 ### Choisir le lieu de rencontre
 
-Le lieu est défini par la **scène** (bloc `eve`), les **textes de Hillman** (bloc `evet`, messages 12-21), la **zone** et le code d'action de `usearch` (+0x2E, +0x2C : 0xDD + zone − 1 pour la famille des défis), l'école (`uschool`) et l'**équipe de défi**. Plutôt que de décoder les coordonnées du script, on reprend tout cela d'un joueur existant (« modèle de scène ») qui attend à l'endroit voulu. `tools/list_locations.py` liste ~60 lieux dont la structure de messages est identique à celle d'Olly (les répliques 4-11 restent compatibles). Luca : modèle Glen Garry (ID 898), Hokkaido, « dans la vallée enneigée », équipe de défi 161 « Virtuoses polaires ».
+Le lieu est défini par la **scène** (bloc `eve`), les **textes de Hillman** (bloc `evet`, messages 12-21), la **zone** et le code d'action de `usearch` (+0x2E, +0x2C : 0xDD + zone − 1 pour la famille des défis), l'école (`uschool`) et l'**équipe de défi**. Plutôt que de décoder les coordonnées du script, on reprend tout cela d'un joueur existant (« modèle de scène ») qui attend à l'endroit voulu. Le **niveau du joueur au recrutement** vient aussi de la scène/zone (Olly : 8 ; scène de Glen Garry : 18, confirmé en jeu). `tools/list_locations.py` liste ~60 lieux dont la structure de messages est identique à celle d'Olly (les répliques 4-11 restent compatibles). Luca : modèle Glen Garry (ID 898), Hokkaido, « dans la vallée enneigée », équipe de défi 161 « Virtuoses polaires ».
 
 ### Équipes de défi (`data_iz/logic/fr/team.pkh` + `team.pkb`)
 
