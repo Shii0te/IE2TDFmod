@@ -28,6 +28,14 @@ Les modèles et textures étant des formats Nintendo standards, des modèles Ble
 
 Code (Ghidra) : chemins chargés par l'ARM9 (`0x0208E244`) pour nsbmd/pac/nsbtx, et par l'overlay 0 pour `mr_mbld` (`0x021062C8`), `mr_mdjd` (`0x02107828`), `mr_bcd` (`0x02113950`) et `map2d` (`0x021093D0`, `0x02109F48`).
 
+## Textures des maps (BTX0) — lecteur validé
+
+`tools/btx0.py` (liste / export PNG) décode les BTX0. La map `mr10b05` (K = 37105, Hokkaido, vallée enneigée) donne 22 textures : sapins enneigés, neige, glace, arbre mort, planches. L'export est visuellement correct.
+
+Structure : en-tête `BTX0` (+0x10 = offset du bloc `TEX0`, ici 0x14). Dans `TEX0` : +0x0C u16 taille des textures / 8, +0x0E u16 offset du dictionnaire de textures, +0x14 offset des données de textures, +0x24 / +0x28 données et infos 4x4 compressées, +0x30 taille des palettes **en blocs de 8 octets** (bit 31 = drapeau à ignorer), +0x34 offset du dictionnaire de palettes, +0x38 offset des données de palettes. Dictionnaire Nitro : octet 1 = nombre n ; u16 à +6 = distance jusqu'à l'en-tête des entrées (u16 taille d'entrée, u16 taille du bloc) ; entrées de textures `(u16 offset/8, u16 paramètres, u32)` avec paramètres : bits 4-6 largeur (8<<n), 7-9 hauteur, 10-12 format (1 A3I5, 2 pal4, 3 pal16, 4 pal256, 5 4x4, 6 A5I3, 7 direct), bit 13 couleur 0 transparente ; entrées de palettes `(u16 offset/8, u16)` ; noms de 16 octets après les entrées. Couleurs en BGR555.
+
+`tools/mapmod.py` remplace un bloc d'archive (recompression LZ10, nouveau bloc ajouté en fin de `.pkb`, entrée du `.pkh` mise à jour). Commande `tint` : inverse rouge/bleu des palettes d'une map (test visuel) ; `restore` remet `mr_nsbtx` d'origine.
+
 ## Inconnues à lever
 
 1. Comment une porte / sortie désigne la map de destination (pas dans `mdjd` : aucune clé d'une autre map n'y figure). Piste : scripts `eve` (commande `MapSetting`).
