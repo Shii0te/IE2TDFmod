@@ -8,7 +8,7 @@ Les icones (points bleus, eclairs) NE sont PAS dans l'image : le jeu les dessine
 
 Usage:
   python tools/map2d.py decode <map> <sortie.png>                    (ROM originale)
-  python tools/map2d.py encode <image.png> <map_modele> <map_dest>   (dans rom/extracted ; image 256x256, 16 couleurs max)
+  python tools/map2d.py encode <image.png> <map_modele> <map_dest>   (dans rom/extracted ; image 256x256, 15 couleurs opaques)
   python tools/map2d.py blank <map_modele> <map_dest>               (minimap unie, sans detail)
 """
 import struct
@@ -52,19 +52,20 @@ def decode(d: bytes) -> Image.Image:
 
 
 def encode(img: Image.Image, template: bytes) -> bytes:
-    """Image 256x256 -> bloc minimap (palette de 16 couleurs, tuiles dedupliquees avec miroirs)."""
-    pass
+    """Image 256x256 -> minimap : 15 couleurs opaques + index transparent, miroirs dedupliques."""
     img = img.convert("RGB")
     assert img.size == (256, 256), "l'image doit faire 256x256"
-    q = img.quantize(colors=16, method=Image.Quantize.MEDIANCUT, dither=Image.Dither.NONE)
-    pal = q.getpalette()[:48]
+    # L'index 0 d'un fond DS 4bpp est transparent, meme si sa couleur est blanche.
+    # Il ne doit jamais servir a un pixel opaque (ex. les bandes de la route).
+    q = img.quantize(colors=15, method=Image.Quantize.MEDIANCUT, dither=Image.Dither.NONE)
+    pal = [0, 0, 0] + q.getpalette()[:45]
     pal += [0] * (48 - len(pal))
     colors = [to_bgr555(tuple(pal[3 * i:3 * i + 3])) for i in range(16)]
     px = q.load()
     tiles, seen, tm = [], {}, []
     for ty in range(32):
         for tx in range(32):
-            t = [[px[tx * 8 + x, ty * 8 + y] for x in range(8)] for y in range(8)]
+            t = [[px[tx * 8 + x, ty * 8 + y] + 1 for x in range(8)] for y in range(8)]
             variants = {(0, 0): t, (1, 0): [r[::-1] for r in t], (0, 1): t[::-1], (1, 1): [r[::-1] for r in t[::-1]]}
             hit = next(((fx, fy, seen[tuple(map(tuple, v))]) for (fx, fy), v in variants.items() if tuple(map(tuple, v)) in seen), None)
             if hit:
