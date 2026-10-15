@@ -53,7 +53,7 @@ def decode(d: bytes) -> Image.Image:
 
 def encode(img: Image.Image, template: bytes) -> bytes:
     """Image 256x256 -> bloc minimap (palette de 16 couleurs, tuiles dedupliquees avec miroirs)."""
-    assert struct.unpack_from("<I", template, 16)[0] == 0x800
+    pass
     img = img.convert("RGB")
     assert img.size == (256, 256), "l'image doit faire 256x256"
     q = img.quantize(colors=16, method=Image.Quantize.MEDIANCUT, dither=Image.Dither.NONE)

@@ -100,13 +100,22 @@ def add_mapidx(src: str, dst: str):
             print(f"  {base.split('/')[-1]} : A={a_src} copie vers A={a_new}")
 
 
-def main():
-    src, dst = sys.argv[1], sys.argv[2]
-    Ks, Kd = map_key(src), map_key(dst)
+def reset_archives():
+    """Remet les archives de map et mapidx.dat dans l'etat de la ROM originale."""
     rom = ndspy.rom.NintendoDSRom.fromFile(str(ROM_ORIG))
     for base in list(ARCHIVES.values()) + A_ARCHIVES + [MAPIDX]:
         for ext in ([".pkh", ".pkb"] if base != MAPIDX else [""]):
             (EXTRACTED / (base + ext)).write_bytes(rom.getFileByName(base + ext))
+
+
+def main():
+    if sys.argv[1] == "--reset":
+        reset_archives()
+        print("archives remises a l'original")
+        return
+    src, dst = sys.argv[1], sys.argv[2]
+    Ks, Kd = map_key(src), map_key(dst)
+    reset_archives()
     print(f"archives remises a l'original ; {src} (K={Ks}) -> {dst} (K={Kd})")
     for kind, base in ARCHIVES.items():
         pkh = (EXTRACTED / (base + ".pkh")).read_bytes()
@@ -136,7 +145,7 @@ def main():
 
 
 if __name__ == "__main__":
-    if len(sys.argv) < 3:
+    if len(sys.argv) < 3 and sys.argv[1:2] != ["--reset"]:
         sys.exit(__doc__)
     main()
 

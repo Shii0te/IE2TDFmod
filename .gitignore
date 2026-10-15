@@ -1,4 +1,4 @@
-﻿rom/original/
+rom/original/
 rom/build/
 rom/extracted/
 rom/export/
@@ -8,3 +8,5 @@ __pycache__/
 *.pyc
 saves/
 *.sav
+*.blend1
+test_decoded_*.png
