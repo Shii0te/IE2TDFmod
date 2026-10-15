@@ -65,7 +65,7 @@ def add_entries(base: str, new_blocks: dict):
 
 
 def add_mapidx(src: str, dst: str):
-    """Insere (dst, A, B de src) dans mapidx.dat, a sa place triee ; les entrees vides de la fin absorbent le decalage."""
+    """Insere (dst, A, B de src) dans mapidx.dat, dans le premier emplacement vide (les autres entrees ne bougent pas)."""
     p = EXTRACTED / MAPIDX
     d = p.read_bytes()
     ents = [d[i:i + 12] for i in range(0, len(d), 12)]
@@ -77,10 +77,8 @@ def add_mapidx(src: str, dst: str):
     a_new = next(a for a in range(struct.unpack("<H", ab[:2])[0] + 1, 65535) if a not in used)
     ab = struct.pack("<HH", a_new, struct.unpack("<H", ab[2:])[0])      # A unique : sinon le jeu retrouve la map d'origine (minimap, PNJ, mrobj...)
     new = dst.encode().ljust(8, b"\0") + ab
-    pos = next((i for i, e in enumerate(ents) if name(e) and name(e) > dst.encode()), None)
-    assert pos is not None
-    ents.insert(pos, new)
-    ents.pop()                                    # supprime une entree vide de la fin
+    pos = max(i for i, e in enumerate(ents) if name(e)) + 1         # premier emplacement vide apres la derniere map : rien n'est decale (tables paralleles eventuelles)
+    ents[pos] = new
     p.write_bytes(b"".join(ents))
     print(f"  mapidx.dat : {dst} inseree a l'index {pos} (A,B = {struct.unpack('<HH', ab)})")
     return struct.unpack("<HH", ab)[0]
