@@ -7,3 +7,9 @@ overlay_d_00::02116c60	Scout_SearchPlayers	parcourt usearch.dat (56 octets/entre
 overlay_d_00::021062c8	Map_LoadMbld	charge le script mr_mbld de la map courante (appele par 02102e78 uniquement)
 overlay_d_00::02102e78	Map_LoadResources	charge la map courante (mbld, puis init affichage) ; unique appelant : 02104808
 0209df34	GameState_GetMapInfo	renvoie param_1 + 0x588 (structure de la map courante dans l'etat de jeu)
+0207c0e4	Roster_CountOwnedByType	parcourt 132 fiches runtime et compte les joueurs possedes du type demande
+01ffdb68	Roster_CreatePlayer	cree une fiche joueur et active son bit possede ; plafond original de 100
+01ffde10	Roster_CreatePlayerWrapper	prepare les arguments de Roster_CreatePlayer
+02035aa0	CharacterRecord_AllocateForUnitIndex	alloue et initialise une fiche runtime pour un index de personnage
+0206ea80	Save_SerializeRoster	compacte les joueurs possedes dans la sauvegarde ; 100 fiches a l'origine
+0206ec88	Save_DeserializeRoster	relit les fiches de joueurs depuis la sauvegarde ; 100 fiches a l'origine

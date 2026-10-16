@@ -1,19 +1,17 @@
 """
-IE2 Mod Studio v4 — Interface graphique avec File d'attente (Queue) intelligente
+IE2 Mod Studio v5 — Interface graphique complète avec File d'attente (Queue), Portes, Spawns & Défis
 
-Nouveautes v4 :
-  1. File d'attente de projet (Queue) sur le panneau de droite :
-     - Ajoutez autant de Maps 3D, de Joueurs et de PNJ que vous voulez en attente avant de compiler !
-     - Double-cliquez (ou cliquez sur "✏️ Modifier") sur n'importe quel element de la file pour le recharger
-       dans les formulaires et le modifier avant compilation.
-     - Les Maps 3D en attente apparaissent automatiquement dans les menus de choix de Map (pour placer des PNJ
-       dessus ou y faire apparaitre un joueur recrutable), avec l'apercu de leur minimap !
-     - Verification des dependances : si vous supprimez une Map de la file d'attente alors que des PNJ ou des
-       joueurs en attente sont places dessus, une alerte vous previent et vous propose de les retirer ou garder.
-     - Sauvegarde / Chargement de la file d'attente en JSON pour reprendre son projet plus tard.
-  2. Attribution 100% automatique du "numero d'instance / variante de dialogue" des PNJ (plus besoin de s'en soucier).
-  3. Compilation globale en 1 clic dans l'ordre optimal :
-     Maps 3D + Minimaps -> Joueurs + Sauvegarde (.sav) -> Déplacement des joueurs sur Maps perso -> Placement des PNJ.
+Nouveautés v5 :
+  1. Portes, Connexions & Point de Spawn 100% configurables et cliquables dans l'onglet Map 3D :
+     - Choisissez à quelle map relier votre nouvelle rue (Hokkaïdo Pic du Nord, Tokyo Place de la gare,
+       Rue commerçante, Collège Raimon, ou même relier deux Maps Custom entre elles mr99i04 <-> mr99i05 !).
+     - Cliquez directement sur la minimap pour déplacer soit l'Origine (0,0), soit le Point de Spawn d'arrivée
+       (rond vert), soit la Zone de Porte de sortie (rectangle orange).
+  2. Défis aléatoires de foot (rencontres) activables en 1 clic sur vos Maps 3D personnalisées.
+  3. Sélecteur visuel sur Minimap dans l'onglet Joueur pour placer un joueur recrutable sur une Map perso
+     sans connaître les coordonnées X / Z par cœur.
+  4. File d'attente de projet (Queue) sur le panneau de droite avec vérification des dépendances,
+     édition par double-clic et compilation globale en 1 clic à partir de la ROM originale propre.
 """
 from __future__ import annotations
 
@@ -70,6 +68,19 @@ CUSTOM_MAP_SLOTS = [
     ("mr99i06", 2703, "mr99i06 (A=2703) — Nouvelle Map Custom #3"),
     ("mr99i07", 2704, "mr99i07 (A=2704) — Nouvelle Map Custom #4"),
     ("mr99i08", 2705, "mr99i08 (A=2705) — Nouvelle Map Custom #5"),
+]
+
+# Presets de connexion (map d'entree, id de porte, spawn de retour X/Y/Z quand on ressort de la map custom)
+ENTRY_MAP_CONNECTIONS = [
+    ("mr10b05", 8, (15.0, 0.0, -29.5), "mr10b05 (Porte 8) — Hokkaïdo : Pic du Nord (Nord de la vallée enneigée)"),
+    ("mr02b07", 8, (0.0, 0.0, -32.0), "mr02b07 (Porte 8) — Tokyo : Place de la gare (Sortie Nord)"),
+    ("mr02b08", 8, (33.0, 5.0, -15.5), "mr02b08 (Porte 8) — Tokyo : Rue commerçante (Sortie Est)"),
+    ("mr07b01", 8, (-23.5, 1.5, -21.7), "mr07b01 (Porte 8) — Collège Raimon : Cour du collège (Portail Ouest)"),
+    ("mr08b01", 8, (0.0, 0.0, 23.0), "mr08b01 (Porte 8) — Nara : Parc aux daims (Sortie Sud)"),
+    ("mr09b01", 8, (0.0, 1.0, -9.5), "mr09b01 (Porte 8) — Kyôto : Ville (Sortie Nord)"),
+    ("mr99i04", 8, (0.0, 0.0, 19.15), "mr99i04 (Porte 8) — Relier à ma Map Custom #1 (mr99i04)"),
+    ("mr99i05", 8, (0.0, 0.0, 19.15), "mr99i05 (Porte 8) — Relier à ma Map Custom #2 (mr99i05)"),
+    ("mr99i06", 8, (0.0, 0.0, 19.15), "mr99i06 (Porte 8) — Relier à ma Map Custom #3 (mr99i06)"),
 ]
 
 
@@ -583,9 +594,9 @@ def find_next_free_character_slot() -> tuple[int, int, int]:
 class ModStudioApp(tk.Tk):
     def __init__(self):
         super().__init__()
-        self.title("IE2 Mod Studio v4 — Inazuma Eleven 2 : Tempête de Feu (avec File d'Attente)")
-        self.geometry("1380x880")
-        self.minsize(1180, 760)
+        self.title("IE2 Mod Studio v5 — Inazuma Eleven 2 : Tempête de Feu (Maps, Portes, Spawns, Joueurs, PNJ & Queue)")
+        self.geometry("1400x900")
+        self.minsize(1200, 780)
 
         self.db = GameDatabase()
         self.log_queue: queue.Queue[str] = queue.Queue()
@@ -624,7 +635,7 @@ class ModStudioApp(tk.Tk):
         hdr.pack(fill="x")
         left = ttk.Frame(hdr)
         left.pack(side="left", fill="x", expand=True)
-        ttk.Label(left, text="⚡ IE2 Mod Studio v4 — Tempête de Feu", style="Header.TLabel").pack(anchor="w")
+        ttk.Label(left, text="⚡ IE2 Mod Studio v5 — Tempête de Feu (Édition Complète)", style="Header.TLabel").pack(anchor="w")
 
         rom_bar = ttk.Frame(left)
         rom_bar.pack(fill="x", pady=(4, 0))
@@ -632,14 +643,21 @@ class ModStudioApp(tk.Tk):
             rom_bar, text="🎯 ROM de sortie commune :", font=("Segoe UI", 9, "bold")
         ).pack(side="left")
         self.var_target_rom = tk.StringVar(value="rom/build/mod_complet.nds")
-        ttk.Entry(rom_bar, textvariable=self.var_target_rom, width=32).pack(side="left", padx=6)
+        ttk.Entry(rom_bar, textvariable=self.var_target_rom, width=30).pack(side="left", padx=6)
         ttk.Button(
             rom_bar, text="Choisir...", command=lambda: self._browse_rom_file(self.var_target_rom, save=True)
         ).pack(side="left")
 
-        ttk.Label(rom_bar, text="💾 Save (.sav) :", font=("Segoe UI", 9, "bold")).pack(side="left", padx=(14, 0))
+        ttk.Label(rom_bar, text="💾 Save (.sav) :", font=("Segoe UI", 9, "bold")).pack(side="left", padx=(12, 0))
         self.var_player_save_out = tk.StringVar(value="saves/test_luca.sav")
-        ttk.Entry(rom_bar, textvariable=self.var_player_save_out, width=22).pack(side="left", padx=6)
+        ttk.Entry(rom_bar, textvariable=self.var_player_save_out, width=20).pack(side="left", padx=6)
+
+        ttk.Label(
+            rom_bar,
+            text="🛡️ Source : rom/original/jeu.nds (toujours intacte)",
+            font=("Segoe UI", 8, "bold"),
+            foreground="#276749",
+        ).pack(side="left", padx=(10, 0))
 
         right = ttk.Frame(hdr)
         right.pack(side="right")
@@ -668,7 +686,7 @@ class ModStudioApp(tk.Tk):
         self.tab_npc = ttk.Frame(self.notebook, padding=10)
 
         self.notebook.add(self.tab_player, text=" ⚽ 1. Créer un Joueur ")
-        self.notebook.add(self.tab_map, text=" 🗺️ 2. Ajouter une Map 3D ")
+        self.notebook.add(self.tab_map, text=" 🗺️ 2. Ajouter une Map 3D (Portes, Spawn & Défis) ")
         self.notebook.add(self.tab_npc, text=" 🚶 3. Placer un PNJ ")
 
         self._build_tab_player()
@@ -876,19 +894,24 @@ class ModStudioApp(tk.Tk):
         ttk.Label(cm_bar, text="Map perso :").pack(side="left")
         self.var_recruit_map_name = tk.StringVar(value="mr99i04")
         self.cb_recruit_map = ttk.Combobox(
-            cm_bar, textvariable=self.var_recruit_map_name, width=10,
+            cm_bar, textvariable=self.var_recruit_map_name, width=9,
             values=[m for m, _, _ in CUSTOM_MAP_SLOTS]
         )
-        self.cb_recruit_map.pack(side="left", padx=4)
+        self.cb_recruit_map.pack(side="left", padx=3)
         ttk.Label(cm_bar, text="X:").pack(side="left")
         self.var_recruit_x = tk.DoubleVar(value=-3.5)
         ttk.Entry(cm_bar, textvariable=self.var_recruit_x, width=5).pack(side="left", padx=2)
         ttk.Label(cm_bar, text="Z:").pack(side="left")
         self.var_recruit_z = tk.DoubleVar(value=10.0)
         ttk.Entry(cm_bar, textvariable=self.var_recruit_z, width=5).pack(side="left", padx=2)
-        ttk.Label(cm_bar, text="Indice :").pack(side="left", padx=(6, 2))
+        ttk.Button(
+            cm_bar,
+            text="🗺️ Choisir sur Minimap...",
+            command=self._open_player_minimap_picker,
+        ).pack(side="left", padx=4)
+        ttk.Label(cm_bar, text="Indice :").pack(side="left", padx=(4, 2))
         self.var_recruit_hint = tk.StringVar(value="dans la nouvelle rue près du Pic du Nord.")
-        ttk.Entry(cm_bar, textvariable=self.var_recruit_hint, width=22).pack(side="left", fill="x", expand=True)
+        ttk.Entry(cm_bar, textvariable=self.var_recruit_hint, width=16).pack(side="left", fill="x", expand=True)
 
         f_stats = ttk.LabelFrame(left, text="Statistiques (Départ / Niveau 99)", style="Section.TLabelframe", padding=6)
         f_stats.pack(fill="x", pady=(0, 6))
@@ -1017,7 +1040,7 @@ class ModStudioApp(tk.Tk):
         ).pack(side="right", padx=(2, 0))
 
     # -----------------------------------------------------------------------
-    # ONGLET 2 : AJOUTER UNE MAP 3D
+    # ONGLET 2 : AJOUTER UNE MAP 3D (AVEC PORTES, SPAWN & DEFIS)
     # -----------------------------------------------------------------------
     def _build_tab_map(self):
         cols = ttk.Frame(self.tab_map)
@@ -1028,8 +1051,8 @@ class ModStudioApp(tk.Tk):
         left = ttk.Frame(cols)
         left.grid(row=0, column=0, sticky="nsew", padx=(0, 6))
 
-        f_src = ttk.LabelFrame(left, text="1. Modèle 3D de la Map (Blender ou Scène extraite)", style="Section.TLabelframe", padding=8)
-        f_src.pack(fill="x", pady=(0, 6))
+        f_src = ttk.LabelFrame(left, text="1. Modèle 3D de la Map (Blender ou Scène extraite)", style="Section.TLabelframe", padding=6)
+        f_src.pack(fill="x", pady=(0, 4))
         f_src.columnconfigure(1, weight=1)
 
         self.var_use_blend = tk.BooleanVar(value=False)
@@ -1037,54 +1060,54 @@ class ModStudioApp(tk.Tk):
             f_src,
             text="Extraire automatiquement depuis un fichier .blend (via Blender 5.2)",
             variable=self.var_use_blend,
-        ).grid(row=0, column=0, columnspan=3, sticky="w", pady=(0, 4))
+        ).grid(row=0, column=0, columnspan=3, sticky="w", pady=(0, 2))
 
-        ttk.Label(f_src, text="Fichier .blend :").grid(row=1, column=0, sticky="w", pady=2)
+        ttk.Label(f_src, text="Fichier .blend :").grid(row=1, column=0, sticky="w", pady=1)
         self.var_blend_file = tk.StringVar(value=str(ROOT / "rom/export/ma_map.blend"))
-        ttk.Entry(f_src, textvariable=self.var_blend_file).grid(row=1, column=1, sticky="ew", padx=4, pady=2)
-        ttk.Button(f_src, text="Parcourir...", command=self._browse_blend).grid(row=1, column=2, pady=2)
+        ttk.Entry(f_src, textvariable=self.var_blend_file).grid(row=1, column=1, sticky="ew", padx=4, pady=1)
+        ttk.Button(f_src, text="Parcourir...", command=self._browse_blend).grid(row=1, column=2, pady=1)
 
-        ttk.Label(f_src, text="Exécutable Blender :").grid(row=2, column=0, sticky="w", pady=2)
+        ttk.Label(f_src, text="Exécutable Blender :").grid(row=2, column=0, sticky="w", pady=1)
         self.var_blender_exe = tk.StringVar(value=str(BLENDER_DEFAULT))
-        ttk.Entry(f_src, textvariable=self.var_blender_exe).grid(row=2, column=1, sticky="ew", padx=4, pady=2)
-        ttk.Button(f_src, text="Parcourir...", command=self._browse_blender_exe).grid(row=2, column=2, pady=2)
+        ttk.Entry(f_src, textvariable=self.var_blender_exe).grid(row=2, column=1, sticky="ew", padx=4, pady=1)
+        ttk.Button(f_src, text="Parcourir...", command=self._browse_blender_exe).grid(row=2, column=2, pady=1)
 
-        ttk.Label(f_src, text="Dossier Scène (scene.json) :").grid(row=3, column=0, sticky="w", pady=2)
+        ttk.Label(f_src, text="Dossier Scène (scene.json) :").grid(row=3, column=0, sticky="w", pady=1)
         self.var_scene_dir = tk.StringVar(value="rom/export/ma_map_blender")
-        ttk.Entry(f_src, textvariable=self.var_scene_dir).grid(row=3, column=1, sticky="ew", padx=4, pady=2)
-        ttk.Button(f_src, text="Parcourir...", command=self._browse_scene_dir).grid(row=3, column=2, pady=2)
+        ttk.Entry(f_src, textvariable=self.var_scene_dir).grid(row=3, column=1, sticky="ew", padx=4, pady=1)
+        ttk.Button(f_src, text="Parcourir...", command=self._browse_scene_dir).grid(row=3, column=2, pady=1)
 
-        f_cal = ttk.LabelFrame(left, text="2. Minimap (PNG 256×192) & Calibration de l'Échelle", style="Section.TLabelframe", padding=8)
-        f_cal.pack(fill="x", pady=(0, 6))
+        f_cal = ttk.LabelFrame(left, text="2. Minimap (PNG 256×192) & Calibration de l'Échelle", style="Section.TLabelframe", padding=6)
+        f_cal.pack(fill="x", pady=(0, 4))
         f_cal.columnconfigure(1, weight=1)
 
-        ttk.Label(f_cal, text="Image Minimap (.png) :").grid(row=0, column=0, sticky="w", pady=2)
+        ttk.Label(f_cal, text="Image Minimap (.png) :").grid(row=0, column=0, sticky="w", pady=1)
         self.var_minimap_png = tk.StringVar(value="rom/export/ma_minimap.png")
         self.var_minimap_png.trace_add("write", lambda *_: self._refresh_all_map_canvases())
-        ttk.Entry(f_cal, textvariable=self.var_minimap_png).grid(row=0, column=1, sticky="ew", padx=4, pady=2)
-        ttk.Button(f_cal, text="Parcourir...", command=self._browse_minimap_png).grid(row=0, column=2, pady=2)
+        ttk.Entry(f_cal, textvariable=self.var_minimap_png).grid(row=0, column=1, sticky="ew", padx=4, pady=1)
+        ttk.Button(f_cal, text="Parcourir...", command=self._browse_minimap_png).grid(row=0, column=2, pady=1)
 
         grid_cal = ttk.Frame(f_cal)
-        grid_cal.grid(row=1, column=0, columnspan=3, sticky="ew", pady=4)
+        grid_cal.grid(row=1, column=0, columnspan=3, sticky="ew", pady=2)
 
-        ttk.Label(grid_cal, text="Origine X (px) :").grid(row=0, column=0, sticky="w", padx=4, pady=2)
+        ttk.Label(grid_cal, text="Origine X (px) :").grid(row=0, column=0, sticky="w", padx=4, pady=1)
         self.var_orig_x = tk.IntVar(value=128)
-        ttk.Spinbox(grid_cal, from_=-512, to=512, textvariable=self.var_orig_x, width=7).grid(row=0, column=1, padx=4, pady=2)
+        ttk.Spinbox(grid_cal, from_=-512, to=512, textvariable=self.var_orig_x, width=7).grid(row=0, column=1, padx=4, pady=1)
 
-        ttk.Label(grid_cal, text="Origine Y (px) :").grid(row=0, column=2, sticky="w", padx=12, pady=2)
+        ttk.Label(grid_cal, text="Origine Y (px) :").grid(row=0, column=2, sticky="w", padx=12, pady=1)
         self.var_orig_y = tk.IntVar(value=136)
-        ttk.Spinbox(grid_cal, from_=-512, to=512, textvariable=self.var_orig_y, width=7).grid(row=0, column=3, padx=4, pady=2)
+        ttk.Spinbox(grid_cal, from_=-512, to=512, textvariable=self.var_orig_y, width=7).grid(row=0, column=3, padx=4, pady=1)
 
-        ttk.Label(grid_cal, text="Échelle X (px/u) :").grid(row=1, column=0, sticky="w", padx=4, pady=2)
+        ttk.Label(grid_cal, text="Échelle X (px/u) :").grid(row=1, column=0, sticky="w", padx=4, pady=1)
         self.var_scale_x = tk.DoubleVar(value=4.0)
-        ttk.Entry(grid_cal, textvariable=self.var_scale_x, width=9).grid(row=1, column=1, padx=4, pady=2)
+        ttk.Entry(grid_cal, textvariable=self.var_scale_x, width=9).grid(row=1, column=1, padx=4, pady=1)
 
-        ttk.Label(grid_cal, text="Échelle Z (px/u) :").grid(row=1, column=2, sticky="w", padx=12, pady=2)
+        ttk.Label(grid_cal, text="Échelle Z (px/u) :").grid(row=1, column=2, sticky="w", padx=12, pady=1)
         self.var_scale_z = tk.DoubleVar(value=5.333333)
-        ttk.Entry(grid_cal, textvariable=self.var_scale_z, width=9).grid(row=1, column=3, padx=4, pady=2)
+        ttk.Entry(grid_cal, textvariable=self.var_scale_z, width=9).grid(row=1, column=3, padx=4, pady=1)
 
-        info_box = tk.Frame(f_cal, bg="#eef4ff", bd=1, relief="solid", padx=8, pady=5)
-        info_box.grid(row=2, column=0, columnspan=3, sticky="ew", pady=4)
+        info_box = tk.Frame(f_cal, bg="#eef4ff", bd=1, relief="solid", padx=6, pady=4)
+        info_box.grid(row=2, column=0, columnspan=3, sticky="ew", pady=2)
         tk.Label(
             info_box,
             bg="#eef4ff",
@@ -1092,33 +1115,80 @@ class ModStudioApp(tk.Tk):
             justify="left",
             font=("Segoe UI", 8),
             text=(
-                "📐 Que représente l'Échelle (Échelle X / Échelle Z) ?\n"
-                "• Sur l'écran du haut de la DS, la minimap fait 256×192 px, tandis que dans Blender ta rue est en mètres.\n"
-                "• L'Échelle (px/u) = nombre de pixels parcourus par la flèche sur la minimap quand Mark avance de 1 mètre :\n"
+                "📐 Origine (px) vs Point de Spawn :\n"
+                "• L'Origine (X=128, Y=136) sert uniquement à aligner le centre (0,0) de Blender sur l'image 256×192 de la minimap :\n"
                 "  Pixel_X = Origine_X + X_3D × Échelle_X     |     Pixel_Y = Origine_Y + Z_3D × Échelle_Z\n"
-                "• Ex: avec Échelle X = 4.0, quand Mark marche de 3 m vers la droite, sa flèche bouge de 3 × 4 = 12 px."
+                "• Le Point de Spawn (où Mark apparaît en entrant) et la Porte de Sortie se règlent juste en dessous (Section 3) !"
             ),
         ).pack(anchor="w")
 
+        # Section 3 : Portes, Connexions & Point de Spawn
+        f_doors = ttk.LabelFrame(
+            left,
+            text="3. Portes, Entrée/Sortie & Point de Spawn (Cliquez sur la Minimap à droite !)",
+            style="Section.TLabelframe",
+            padding=6,
+        )
+        f_doors.pack(fill="x", pady=(0, 4))
+        f_doors.columnconfigure(1, weight=1)
+
+        ttk.Label(f_doors, text="🔗 Relier à la Map (Entrée/Sortie) :").grid(row=0, column=0, sticky="w", pady=2)
+        self.var_entry_connection = tk.StringVar(value=ENTRY_MAP_CONNECTIONS[0][3])
+        ttk.Combobox(
+            f_doors,
+            textvariable=self.var_entry_connection,
+            state="readonly",
+            values=[label for _, _, _, label in ENTRY_MAP_CONNECTIONS],
+        ).grid(row=0, column=1, sticky="ew", padx=4, pady=2)
+
+        sp_bar = ttk.Frame(f_doors)
+        sp_bar.grid(row=1, column=0, columnspan=2, sticky="ew", pady=2)
+        ttk.Label(sp_bar, text="🟢 Spawn d'arrivée dans ta map — X :", font=("Segoe UI", 8, "bold")).pack(side="left")
+        self.var_map_spawn_x = tk.DoubleVar(value=-0.03)
+        ttk.Entry(sp_bar, textvariable=self.var_map_spawn_x, width=6).pack(side="left", padx=3)
+        ttk.Label(sp_bar, text="Z :").pack(side="left")
+        self.var_map_spawn_z = tk.DoubleVar(value=19.15)
+        ttk.Entry(sp_bar, textvariable=self.var_map_spawn_z, width=6).pack(side="left", padx=3)
+
+        ttk.Label(sp_bar, text="   🚪 Porte de sortie — X :", font=("Segoe UI", 8, "bold")).pack(side="left", padx=(8, 0))
+        self.var_map_door_x = tk.DoubleVar(value=0.0)
+        ttk.Entry(sp_bar, textvariable=self.var_map_door_x, width=6).pack(side="left", padx=3)
+        ttk.Label(sp_bar, text="Z :").pack(side="left")
+        self.var_map_door_z = tk.DoubleVar(value=22.5)
+        ttk.Entry(sp_bar, textvariable=self.var_map_door_z, width=6).pack(side="left", padx=3)
+        ttk.Label(sp_bar, text="Largeur :").pack(side="left")
+        self.var_map_door_lx = tk.DoubleVar(value=24.0)
+        ttk.Entry(sp_bar, textvariable=self.var_map_door_lx, width=5).pack(side="left", padx=3)
+
+        # Section 4 : Slot, Nom et Defis aleatoires
         f_out = ttk.LabelFrame(
             left,
-            text="3. Emplacement de la Nouvelle Map (Sans remplacer la Caravane !)",
+            text="4. Emplacement de la Nouvelle Map & Défis Aléatoires",
             style="Section.TLabelframe",
-            padding=8,
+            padding=6,
         )
         f_out.pack(fill="x")
         f_out.columnconfigure(1, weight=1)
 
-        ttk.Label(f_out, text="Slot de Nouvelle Map :").grid(row=0, column=0, sticky="w", pady=2)
+        ttk.Label(f_out, text="Slot de Nouvelle Map :").grid(row=0, column=0, sticky="w", pady=1)
         self.var_custom_map_slot = tk.StringVar(value=CUSTOM_MAP_SLOTS[0][2])
         ttk.Combobox(
             f_out, textvariable=self.var_custom_map_slot, state="readonly",
             values=[label for _, _, label in CUSTOM_MAP_SLOTS]
-        ).grid(row=0, column=1, sticky="ew", padx=4, pady=2)
+        ).grid(row=0, column=1, sticky="ew", padx=4, pady=1)
 
-        ttk.Label(f_out, text="Nom affiché de la zone :").grid(row=1, column=0, sticky="w", pady=2)
+        row_title_enc = ttk.Frame(f_out)
+        row_title_enc.grid(row=1, column=0, columnspan=2, sticky="ew", pady=2)
+        ttk.Label(row_title_enc, text="Nom affiché de la zone :").pack(side="left")
         self.var_map_title = tk.StringVar(value="Nouvelle rue")
-        ttk.Entry(f_out, textvariable=self.var_map_title, width=22).grid(row=1, column=1, sticky="w", padx=4, pady=2)
+        ttk.Entry(row_title_enc, textvariable=self.var_map_title, width=18).pack(side="left", padx=6)
+
+        self.var_enable_encounters = tk.BooleanVar(value=True)
+        ttk.Checkbutton(
+            row_title_enc,
+            text="⚽ Activer les défis de foot aléatoires dans cette map",
+            variable=self.var_enable_encounters,
+        ).pack(side="left", padx=8)
 
         self.btn_queue_map = ttk.Button(
             f_out,
@@ -1126,33 +1196,57 @@ class ModStudioApp(tk.Tk):
             style="Accent.TButton",
             command=self._on_queue_add_map,
         )
-        self.btn_queue_map.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(6, 2))
+        self.btn_queue_map.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(4, 2))
 
         right = ttk.Frame(cols)
         right.grid(row=0, column=1, sticky="nsew", padx=(6, 0))
 
-        f_prev = ttk.LabelFrame(right, text="Aperçu de la Minimap (256 × 192 px)", style="Section.TLabelframe", padding=10)
+        f_prev = ttk.LabelFrame(
+            right, text="Aperçu Interactif de la Minimap (Cliquez pour placer !)", style="Section.TLabelframe", padding=8
+        )
         f_prev.pack(fill="both", expand=True)
 
-        self.canvas_minimap = tk.Canvas(f_prev, width=256, height=192, bg="#252526", highlightthickness=1)
-        self.canvas_minimap.pack(pady=8)
+        mode_frame = ttk.Frame(f_prev)
+        mode_frame.pack(fill="x", pady=(0, 4))
+        ttk.Label(mode_frame, text="🖱️ Clic sur la carte déplace :", font=("Segoe UI", 8, "bold")).pack(anchor="w")
+        self.var_map_click_mode = tk.StringVar(value="spawn")
+        rb_row = ttk.Frame(mode_frame)
+        rb_row.pack(fill="x", pady=2)
+        ttk.Radiobutton(
+            rb_row, text="🟢 Point de Spawn", value="spawn", variable=self.var_map_click_mode
+        ).pack(side="left", padx=(0, 6))
+        ttk.Radiobutton(
+            rb_row, text="🚪 Porte de Sortie", value="door", variable=self.var_map_click_mode
+        ).pack(side="left", padx=(0, 6))
+        ttk.Radiobutton(
+            rb_row, text="🎯 Origine (0,0)", value="origin", variable=self.var_map_click_mode
+        ).pack(side="left")
+
+        self.canvas_minimap = tk.Canvas(f_prev, width=256, height=192, bg="#252526", highlightthickness=1, cursor="crosshair")
+        self.canvas_minimap.pack(pady=6)
+        self.canvas_minimap.bind("<Button-1>", self._on_click_tab2_minimap)
+        self.canvas_minimap.bind("<B1-Motion>", self._on_click_tab2_minimap)
 
         ttk.Label(
             f_prev,
             text=(
-                "Repères :\n"
-                "• Croix rouge : Origine (X=0, Z=0 dans Blender).\n"
-                "• Dès que tu ajoutes une Map à la file d'attente,\n"
-                "  tu peux aller dans l'onglet PNJ ou Joueur pour\n"
-                "  placer du monde dessus avant même de compiler !"
+                "Légende visuelle sur la Minimap :\n"
+                "• ➕ Croix rouge : Origine Blender (X=0, Z=0).\n"
+                "• 🟢 Rond vert : Point de Spawn (où Mark apparaît quand il entre).\n"
+                "• 🟧 Rectangle orange : Zone de la Porte de sortie (retour).\n"
+                "• Astuce : place le Rond vert (Spawn) légèrement devant le\n"
+                "  Rectangle orange (Porte) pour ne pas ressortir aussitôt !"
             ),
             justify="left",
-        ).pack(anchor="w", padx=4, pady=6)
+            font=("Segoe UI", 8),
+        ).pack(anchor="w", padx=4, pady=4)
 
-        self.var_orig_x.trace_add("write", lambda *_: self._refresh_all_map_canvases())
-        self.var_orig_y.trace_add("write", lambda *_: self._refresh_all_map_canvases())
-        self.var_scale_x.trace_add("write", lambda *_: self._refresh_all_map_canvases())
-        self.var_scale_z.trace_add("write", lambda *_: self._refresh_all_map_canvases())
+        for v in (
+            self.var_orig_x, self.var_orig_y, self.var_scale_x, self.var_scale_z,
+            self.var_map_spawn_x, self.var_map_spawn_z, self.var_map_door_x, self.var_map_door_z, self.var_map_door_lx
+        ):
+            v.trace_add("write", lambda *_: self._refresh_all_map_canvases())
+
 
     # -----------------------------------------------------------------------
     # ONGLET 3 : PLACER DES PNJ (SANS CHAMP D'INSTANCE CONFUS + GESTION QUEUE)
@@ -1462,10 +1556,21 @@ class ModStudioApp(tk.Tk):
         dest_map, dest_a, _ = next((m, a, l) for m, a, l in CUSTOM_MAP_SLOTS if l == slot_label)
         map_title = self.var_map_title.get().strip() or "Nouvelle rue"
 
+        conn_label = self.var_entry_connection.get()
+        entry_map, entry_door, ret_xyz, _ = next(
+            (em, ed, rxyz, lbl) for em, ed, rxyz, lbl in ENTRY_MAP_CONNECTIONS if lbl == conn_label
+        )
+        spawn_x = float(self.var_map_spawn_x.get())
+        spawn_z = float(self.var_map_spawn_z.get())
+        door_x = float(self.var_map_door_x.get())
+        door_z = float(self.var_map_door_z.get())
+        door_lx = float(self.var_map_door_lx.get())
+        enable_enc = bool(self.var_enable_encounters.get())
+
         item = {
             "kind": "map",
             "title": f"{dest_map} ({map_title})",
-            "target_desc": f"A={dest_a} • {Path(minimap_png).name}",
+            "target_desc": f"<-> {entry_map} • {'⚽ Défis' if enable_enc else 'Sans défis'}",
             "dest_map": dest_map,
             "dest_a": dest_a,
             "slot_label": slot_label,
@@ -1479,6 +1584,16 @@ class ModStudioApp(tk.Tk):
             "orig_y": int(self.var_orig_y.get()),
             "scale_x": float(self.var_scale_x.get()),
             "scale_z": float(self.var_scale_z.get()),
+            "conn_label": conn_label,
+            "entry_map": entry_map,
+            "entry_door": entry_door,
+            "return_xyz": list(ret_xyz),
+            "spawn_x": spawn_x,
+            "spawn_z": spawn_z,
+            "door_x": door_x,
+            "door_z": door_z,
+            "door_lx": door_lx,
+            "enable_encounters": enable_enc,
         }
 
         if self.editing_queue_index is not None and self.pending_queue[self.editing_queue_index]["kind"] == "map":
@@ -1496,7 +1611,9 @@ class ModStudioApp(tk.Tk):
                 self.log(f"🔄 Map '{dest_map}' mise à jour dans la file d'attente.")
             else:
                 self.pending_queue.append(item)
-                self.log(f"➕ Map '{dest_map}' ({map_title}) ajoutée à la file d'attente !")
+                self.log(
+                    f"➕ Map '{dest_map}' ({map_title}) reliée à {entry_map} ajoutée à la file d'attente !"
+                )
 
         # Selectionner automatiquement cette map dans les onglets PNJ et Joueur !
         self.var_npc_target_map.set(dest_map)
@@ -1609,6 +1726,17 @@ class ModStudioApp(tk.Tk):
             self.var_orig_y.set(item["orig_y"])
             self.var_scale_x.set(item["scale_x"])
             self.var_scale_z.set(item["scale_z"])
+            if "conn_label" in item:
+                self.var_entry_connection.set(item["conn_label"])
+            if "spawn_x" in item:
+                self.var_map_spawn_x.set(item["spawn_x"])
+                self.var_map_spawn_z.set(item["spawn_z"])
+            if "door_x" in item:
+                self.var_map_door_x.set(item["door_x"])
+                self.var_map_door_z.set(item["door_z"])
+                self.var_map_door_lx.set(item.get("door_lx", 24.0))
+            if "enable_encounters" in item:
+                self.var_enable_encounters.set(item["enable_encounters"])
 
         elif item["kind"] == "npc":
             self.notebook.select(self.tab_npc)
@@ -1824,6 +1952,15 @@ class ModStudioApp(tk.Tk):
                         "--remove-caravan-crew",
                     ])
 
+                    entry_map = m_item.get("entry_map", "mr10b05")
+                    entry_door = m_item.get("entry_door", 8)
+                    ret_xyz = m_item.get("return_xyz", [15.0, 0.0, -29.5])
+                    spawn_x = m_item.get("spawn_x", -0.03)
+                    spawn_z = m_item.get("spawn_z", 19.15)
+                    door_x = m_item.get("door_x", 0.0)
+                    door_z = m_item.get("door_z", 22.5)
+                    door_lx = m_item.get("door_lx", 24.0)
+
                     self._run_cmd([
                         sys.executable,
                         str(ROOT / "tools/separate_custom_map.py"),
@@ -1832,7 +1969,29 @@ class ModStudioApp(tk.Tk):
                         "--dest-map", dest_map,
                         "--dest-a", str(dest_a),
                         "--title", m_item["map_title"],
+                        "--entry-map", entry_map,
+                        "--entry-door", str(entry_door),
+                        "--spawn-x", str(spawn_x),
+                        "--spawn-z", str(spawn_z),
+                        "--door-x", str(door_x),
+                        "--door-z", str(door_z),
+                        "--door-lx", str(door_lx),
+                        "--return-x", str(ret_xyz[0]),
+                        "--return-y", str(ret_xyz[1]),
+                        "--return-z", str(ret_xyz[2]),
                     ])
+
+                    if m_item.get("enable_encounters", True):
+                        self.log(f"⚽ [Défis] Activation des défis aléatoires de foot sur {dest_map} (A={dest_a})...")
+                        self._run_cmd([
+                            sys.executable,
+                            str(ROOT / "tools/enable_map_encounters.py"),
+                            "--input", str(rom_out),
+                            "--output", str(rom_out),
+                            "--area-a", str(dest_a),
+                            "--map-name", dest_map,
+                            "--title", m_item["map_title"],
+                        ])
 
                 for f in (tmp_rom1, tmp_rom2):
                     if f.exists():
@@ -2019,6 +2178,84 @@ class ModStudioApp(tk.Tk):
         sz = float(self.var_scale_z.get()) or (16.0 / 3.0)
         return p, ox, oy, sx, sz
 
+    def _on_click_tab2_minimap(self, event):
+        try:
+            mode = self.var_map_click_mode.get()
+            if mode == "origin":
+                self.var_orig_x.set(int(event.x))
+                self.var_orig_y.set(int(event.y))
+                return
+            ox = float(self.var_orig_x.get())
+            oy = float(self.var_orig_y.get())
+            sx = float(self.var_scale_x.get()) or 4.0
+            sz = float(self.var_scale_z.get()) or (16.0 / 3.0)
+            x_3d = round((event.x - ox) / sx, 2)
+            z_3d = round((event.y - oy) / sz, 2)
+            if mode == "spawn":
+                self.var_map_spawn_x.set(x_3d)
+                self.var_map_spawn_z.set(z_3d)
+            elif mode == "door":
+                self.var_map_door_x.set(x_3d)
+                self.var_map_door_z.set(z_3d)
+        except Exception:
+            pass
+
+    def _open_player_minimap_picker(self):
+        self.var_recruit_custom_map.set(True)
+        tmap = self.var_recruit_map_name.get().strip() or "mr99i04"
+        p_img, ox, oy, sx, sz = self._get_active_map_calibration(tmap)
+
+        dlg = tk.Toplevel(self)
+        dlg.title(f"Choisir la position du joueur sur {tmap}")
+        dlg.geometry("360x320")
+        dlg.transient(self)
+        dlg.grab_set()
+
+        ttk.Label(
+            dlg,
+            text=f"🖱️ Cliquez sur la minimap de {tmap}\npour placer « {self.var_short_name.get()} » :",
+            font=("Segoe UI", 9, "bold"),
+            justify="center",
+        ).pack(pady=(8, 4))
+
+        cv = tk.Canvas(dlg, width=256, height=192, bg="#252526", highlightthickness=1, cursor="crosshair")
+        cv.pack(pady=4)
+
+        if p_img.exists() and p_img.is_file():
+            try:
+                im = Image.open(p_img).convert("RGBA").resize((256, 192), Image.Resampling.NEAREST)
+                dlg._tk_img = ImageTk.PhotoImage(im)
+                cv.create_image(0, 0, anchor="nw", image=dlg._tk_img)
+            except Exception:
+                pass
+
+        lbl_coords = ttk.Label(dlg, text=f"X = {self.var_recruit_x.get()}   |   Z = {self.var_recruit_z.get()}", font=("Segoe UI", 9, "bold"))
+        lbl_coords.pack(pady=4)
+
+        marker = [None]
+
+        def draw_marker(x3d: float, z3d: float):
+            if marker[0] is not None:
+                cv.delete(marker[0])
+            px = ox + x3d * sx
+            py = oy + z3d * sz
+            marker[0] = cv.create_oval(px - 6, py - 6, px + 6, py + 6, fill="#9b59b6", outline="white", width=2)
+            lbl_coords.configure(text=f"X = {x3d}   |   Z = {z3d}")
+
+        draw_marker(float(self.var_recruit_x.get()), float(self.var_recruit_z.get()))
+
+        def on_click(ev):
+            x3d = round((ev.x - ox) / sx, 2)
+            z3d = round((ev.y - oy) / sz, 2)
+            self.var_recruit_x.set(x3d)
+            self.var_recruit_z.set(z3d)
+            draw_marker(x3d, z3d)
+
+        cv.bind("<Button-1>", on_click)
+        cv.bind("<B1-Motion>", on_click)
+
+        ttk.Button(dlg, text="✅ Valider cette position", style="Accent.TButton", command=dlg.destroy).pack(pady=6)
+
     def _on_click_npc_minimap(self, event):
         try:
             tmap = self.var_npc_target_map.get().strip()
@@ -2096,7 +2333,7 @@ class ModStudioApp(tk.Tk):
         self._refresh_all_map_canvases()
 
     def _refresh_all_map_canvases(self):
-        # 1. Canvas de l'onglet 2 (Minimap en cours d'edition)
+        # 1. Canvas de l'onglet 2 (Minimap en cours d'edition avec Origine + Porte + Spawn)
         if hasattr(self, "canvas_minimap"):
             self.canvas_minimap.delete("all")
             p = ROOT / self.var_minimap_png.get().strip()
@@ -2108,11 +2345,37 @@ class ModStudioApp(tk.Tk):
                 except Exception:
                     pass
             try:
-                ox = int(self.var_orig_x.get())
-                oy = int(self.var_orig_y.get())
+                ox = float(self.var_orig_x.get())
+                oy = float(self.var_orig_y.get())
+                sx = float(self.var_scale_x.get()) or 4.0
+                sz = float(self.var_scale_z.get()) or (16.0 / 3.0)
+
+                # Rectangle orange = Zone de la porte de sortie
+                dx = float(self.var_map_door_x.get())
+                dz = float(self.var_map_door_z.get())
+                dlx = float(self.var_map_door_lx.get())
+                d_px = ox + dx * sx
+                d_py = oy + dz * sz
+                half_w = max(6.0, (dlx * sx) / 2.0)
+                half_h = max(4.0, (3.0 * sz) / 2.0)
+                self.canvas_minimap.create_rectangle(
+                    d_px - half_w, d_py - half_h, d_px + half_w, d_py + half_h,
+                    outline="#ff8800", width=2, fill="#ff8800", stipple="gray50"
+                )
+
+                # Croix rouge = Origine (0,0)
                 self.canvas_minimap.create_line(ox - 10, oy, ox + 10, oy, fill="#ff3333", width=2)
                 self.canvas_minimap.create_line(ox, oy - 10, ox, oy + 10, fill="#ff3333", width=2)
                 self.canvas_minimap.create_oval(ox - 3, oy - 3, ox + 3, oy + 3, outline="white", width=1)
+
+                # Rond vert = Point de Spawn d'arrivee dans la map
+                spx = float(self.var_map_spawn_x.get())
+                spz = float(self.var_map_spawn_z.get())
+                s_px = ox + spx * sx
+                s_py = oy + spz * sz
+                self.canvas_minimap.create_oval(
+                    s_px - 6, s_py - 6, s_px + 6, s_py + 6, fill="#00e676", outline="#004d26", width=2
+                )
             except Exception:
                 pass
 
@@ -2136,7 +2399,7 @@ class ModStudioApp(tk.Tk):
                     py = oy + ez * sz
                     self.canvas_npc_map.create_oval(px - 4, py - 4, px + 4, py + 4, fill="#00a2ff", outline="white")
 
-                # PNJ et Joueurs en attente dans la Queue sur cette map en vert
+                # PNJ et Joueurs en attente dans la Queue sur cette map en vert / violet
                 for q_item in self.pending_queue:
                     if q_item["kind"] == "npc" and q_item["target_map"] == tmap:
                         px = ox + q_item["x"] * sx
@@ -2155,6 +2418,7 @@ class ModStudioApp(tk.Tk):
                 self.canvas_npc_map.create_oval(px - 6, py - 6, px + 6, py + 6, fill="#ffcc00", outline="#cc0000", width=2)
             except Exception:
                 pass
+
 
     # -----------------------------------------------------------------------
     # Actions directes (optionnelles)

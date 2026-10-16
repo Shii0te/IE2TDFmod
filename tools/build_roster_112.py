@@ -7,7 +7,7 @@ import ndspy.codeCompression as cc
 import ndspy.rom
 
 SOURCE = Path("rom/build/test_luca_rue_defis.nds")
-OUTPUT = Path("rom/build/test_limite_112_sauvegarde.nds")
+OUTPUT = Path("rom/build/test_limite_112_pagination_v3.nds")
 
 
 def patch(data, base, address, expected, replacement):
@@ -175,15 +175,41 @@ for address in [0x02169968, 0x0216B000, 0x0216B004, 0x0216D6FC, 0x0216D708]:
         raise ValueError(f"borne inattendue à {address:#x}: {word:#010x}")
     struct.pack_into("<I", d, off, (word & ~0xFFF) | 0x70)
 
-# Pagination de l'écran « Ajout de membre » : 112 joueurs donnent 14 pages
-# de 8. Le jeu calculait déjà la page 14 à partir du contenu, mais affichait
-# encore /13 et faisait reboucler les flèches avec un modulo 13.
-for address in [0x0216C4F0, 0x0216CFD0, 0x0216D03C]:
+# Pagination de l'écran « Ajout de membre » : l'original calcule un modulo 13
+# avec une multiplication magique spécifique à 13. Remplacer seulement le
+# diviseur casse ce calcul. Pour 14 pages, un test direct suffit puisque la
+# page courante est toujours comprise entre 0 et 13.
+left_expected = [
+    0xE282500C, 0xE59FC03C, 0xE1A02FA5, 0xE0C6359C,
+    0xE0826146, 0xE3A0C00D, 0xE0C3269C, 0xE0456002,
+]
+left_fixed = [
+    0xE282500D,             # r5 = page + 13
+    0xE355000E,             # cmp r5, #14
+    0xA245600E,             # subge r6, r5, #14
+    0xB1A06005,             # movlt r6, r5
+    0xE1A00000, 0xE1A00000, 0xE1A00000, 0xE1A00000,
+]
+right_expected = [
+    0xE2825001, 0xE59FC03C, 0xE1A02FA5, 0xE0C6359C,
+    0xE0826146, 0xE3A0C00D, 0xE0C3269C, 0xE0456002,
+]
+right_fixed = [
+    0xE2825001,             # r5 = page + 1
+    0xE355000E,             # cmp r5, #14
+    0xA245600E,             # subge r6, r5, #14
+    0xB1A06005,             # movlt r6, r5
+    0xE1A00000, 0xE1A00000, 0xE1A00000, 0xE1A00000,
+]
+for address, expected, replacement in [
+    (0x0216CFBC, left_expected, left_fixed),
+    (0x0216D028, right_expected, right_fixed),
+]:
     off = address - ov.ramAddress
-    word = struct.unpack_from("<I", d, off)[0]
-    if word & 0xFFF != 0x0D:
-        raise ValueError(f"pagination inattendue à {address:#x}: {word:#010x}")
-    struct.pack_into("<I", d, off, (word & ~0xFFF) | 0x0E)
+    actual = list(struct.unpack_from("<8I", d, off))
+    if actual != expected:
+        raise ValueError(f"calcul de pagination inattendu à {address:#x}")
+    struct.pack_into("<8I", d, off, *replacement)
 ov.data = bytes(d)
 
 for ov in overlays.values():

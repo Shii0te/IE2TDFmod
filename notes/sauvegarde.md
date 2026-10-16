@@ -30,3 +30,11 @@ Toute modification d'une donnée doit recalculer dans l'ordre : 0x44, puis 0x40,
 | 0x0858 | 1 099 | ? |
 
 Observation : Olly Gammy (index 912) a A=1, B=0, C=0 et apparaît dans l'écran Recrutement → B et C ne sont pas nécessaires pour être recrutable.
+
+## Joueurs possedes et extension a 112
+
+Le bloc original contient 100 fiches compactes de `0x70` octets a partir de
+`0x13F8`. Les fonctions `0x0206EA80` et `0x0206EC88` l'ecrivent et le relisent.
+Le patch 112 conserve ce bloc et place les fiches 101 a 112 dans la zone libre
+`0x7000..0x753F`, incluse dans le CRC de `[0xC0,0x7F4C)`. Le 101e joueur a ete
+confirme present apres sauvegarde et rechargement. Voir `notes/roster.md`.

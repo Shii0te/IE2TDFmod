@@ -208,16 +208,83 @@ def copy_area_sprites(current, dest_a=DEST_A):
             write_entries(current, base, entries)
 
 
-def redirect_north_peak(current, dest_map=DEST_MAP):
+def _patch_mbld_door(mbld_bytes: bytes, rec_id: int, dest_map: str | None = None,
+                     door_xyz: tuple[float, float, float] | None = None,
+                     door_size: tuple[float, float, float] | None = None,
+                     spawn_xyz: tuple[float, float, float] | None = None) -> bytes:
+    d = bytearray(mbld_bytes)
+    if dest_map is not None:
+        pat = re.compile(rb"(.{2})(.{2})\x14\x00\x00\x00(mr\d\d[a-z]\d\d)\x00", re.S)
+        for m in pat.finditer(bytes(d)):
+            if struct.unpack("<H", m[1])[0] == rec_id:
+                d[m.start(3):m.start(3) + 7] = dest_map.encode()
+                break
+    o = 0x20
+    while o + 8 <= len(d):
+        rid, ln = struct.unpack_from("<HH", d, o)
+        if ln < 8:
+            break
+        if rid == rec_id and struct.unpack_from("<H", d, o + 4)[0] == 0x4027:
+            base = o + 8 + 4 * ((d[o + 6] + 7) >> 3)
+            if door_xyz is not None:
+                struct.pack_into("<3i", d, base, *[round(float(v) * 4096) for v in door_xyz])
+            if door_size is not None:
+                struct.pack_into("<3i", d, base + 12, *[round(float(v) * 4096) for v in door_size])
+            if spawn_xyz is not None:
+                struct.pack_into("<3i", d, base + 44, *[round(float(v) * 4096) for v in spawn_xyz])
+            break
+        o += ln
+    return bytes(d)
+
+
+def configure_doors_and_spawns(
+    current,
+    original,
+    dest_map=DEST_MAP,
+    entry_map="mr10b05",
+    entry_door_id=8,
+    spawn_in_custom=(-0.03, 0.0, 19.15),
+    door_in_custom=(0.0, 0.0, 22.5),
+    door_size_in_custom=(24.0, 4.0, 3.0),
+    return_spawn_xyz=(15.0, 0.0, -29.5),
+):
     base = MAP_ARCHIVES["mbld"]
     entries = raw_entries(current, base)
-    key = mapmod.map_key("mr10b05")
-    data = plain(entries[key])
-    count = data.count(SOURCE_MAP.encode())
-    if count == 1:
-        data = data.replace(SOURCE_MAP.encode(), dest_map.encode())
-        entries[key] = packed(data, entries[key])
-        write_entries(current, base, entries)
+    orig_entries = raw_entries(original, base)
+
+    # Si on ne passe plus par mr10b05 (parce qu'on a choisi une autre map d'entree),
+    # on restaure mr10b05 original si mr10b05 pointait encore vers mr99i03.
+    k_north = mapmod.map_key("mr10b05")
+    if entry_map != "mr10b05" and k_north in entries and SOURCE_MAP.encode() in plain(entries[k_north]):
+        entries[k_north] = orig_entries[k_north]
+
+    # 1. Configurer la porte 8 de la nouvelle map custom (dest_map -> entry_map)
+    k_dest = mapmod.map_key(dest_map)
+    if k_dest in entries:
+        d_custom = plain(entries[k_dest])
+        d_custom = _patch_mbld_door(
+            d_custom,
+            rec_id=8,
+            dest_map=entry_map,
+            door_xyz=door_in_custom,
+            door_size=door_size_in_custom,
+            spawn_xyz=return_spawn_xyz,
+        )
+        entries[k_dest] = packed(d_custom, entries[k_dest])
+
+    # 2. Configurer la porte de la map d'entree (entry_map -> dest_map, avec spawn_in_custom)
+    k_entry = mapmod.map_key(entry_map)
+    if k_entry in entries:
+        d_entry = plain(entries[k_entry])
+        d_entry = _patch_mbld_door(
+            d_entry,
+            rec_id=entry_door_id,
+            dest_map=dest_map,
+            spawn_xyz=spawn_in_custom,
+        )
+        entries[k_entry] = packed(d_entry, entries[k_entry])
+
+    write_entries(current, base, entries)
 
 
 def main():
@@ -229,6 +296,20 @@ def main():
     parser.add_argument("--dest-map", default=DEST_MAP)
     parser.add_argument("--dest-a", type=int, default=DEST_A)
     parser.add_argument("--title", default="Nouvelle rue")
+    parser.add_argument("--entry-map", default="mr10b05")
+    parser.add_argument("--entry-door", type=int, default=8)
+    parser.add_argument("--spawn-x", type=float, default=-0.03)
+    parser.add_argument("--spawn-y", type=float, default=0.0)
+    parser.add_argument("--spawn-z", type=float, default=19.15)
+    parser.add_argument("--door-x", type=float, default=0.0)
+    parser.add_argument("--door-y", type=float, default=0.0)
+    parser.add_argument("--door-z", type=float, default=22.5)
+    parser.add_argument("--door-lx", type=float, default=24.0)
+    parser.add_argument("--door-ly", type=float, default=4.0)
+    parser.add_argument("--door-lz", type=float, default=3.0)
+    parser.add_argument("--return-x", type=float, default=15.0)
+    parser.add_argument("--return-y", type=float, default=0.0)
+    parser.add_argument("--return-z", type=float, default=-29.5)
     args = parser.parse_args()
     current = ndspy.rom.NintendoDSRom.fromFile(str(args.input))
     original = ndspy.rom.NintendoDSRom.fromFile(str(ORIGINAL))
@@ -236,13 +317,27 @@ def main():
     add_mapidx(current, args.dest_map, args.dest_a)
     restored = transfer_area_scripts(current, original, args.dest_map, args.dest_a, args.title)
     copy_area_sprites(current, args.dest_a)
-    redirect_north_peak(current, args.dest_map)
+    configure_doors_and_spawns(
+        current,
+        original,
+        dest_map=args.dest_map,
+        entry_map=args.entry_map,
+        entry_door_id=args.entry_door,
+        spawn_in_custom=(args.spawn_x, args.spawn_y, args.spawn_z),
+        door_in_custom=(args.door_x, args.door_y, args.door_z),
+        door_size_in_custom=(args.door_lx, args.door_ly, args.door_lz),
+        return_spawn_xyz=(args.return_x, args.return_y, args.return_z),
+    )
     args.output.parent.mkdir(parents=True, exist_ok=True)
     current.saveToFile(str(args.output))
     print(f"ROM : {args.output}")
-    print(f"Map autonome creee : {args.dest_map}, A={args.dest_a}; sortie mr10b05 redirigee")
+    print(
+        f"Map autonome creee : {args.dest_map} (A={args.dest_a}) <-> {args.entry_map} (porte {args.entry_door}); "
+        f"Spawn=({args.spawn_x}, {args.spawn_z}), Porte=({args.door_x}, {args.door_z})"
+    )
     print(f"Caravane {SOURCE_MAP} intacte et restauree; placements retablis : {restored}")
 
 
 if __name__ == "__main__":
     main()
+
