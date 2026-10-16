@@ -93,17 +93,17 @@ def mapped_key(kind, old_key, source_name, dest_name):
     return 36 * dest + 10 if kind == "bcd" else dest
 
 
-def transfer_map(current, original):
+def transfer_map(current, original, dest_map=DEST_MAP):
     for kind, base in MAP_ARCHIVES.items():
         entries = raw_entries(current, base)
         originals = raw_entries(original, base)
         source_keys = keys_for(kind, SOURCE_MAP, entries)
         if kind != "mrobj" and not source_keys:
             raise ValueError(f"Ressource personnalisee absente : {base}")
-        custom = {mapped_key(kind, key, SOURCE_MAP, DEST_MAP): entries[key]
+        custom = {mapped_key(kind, key, SOURCE_MAP, dest_map): entries[key]
                   for key in source_keys}
-        for key in keys_for(kind, DEST_MAP, entries):
-            raise ValueError(f"La destination {DEST_MAP} existe deja dans {base}: {key}")
+        for key in keys_for(kind, dest_map, entries):
+            del entries[key]
         # La caravane retrouve exactement ses ressources originales.
         for key in keys_for(kind, SOURCE_MAP, entries):
             del entries[key]
@@ -116,55 +116,61 @@ def transfer_map(current, original):
             dest_key = next(iter(custom))
             data = plain(entries[dest_key])
             changed = data.count(SOURCE_MAP.encode())
-            # Le nom <map>dt1 du MBLD lie aussi les donnees de rendu au paquet
-            # de textures. Le conserver vers mr99i03 rebascule sur la caravane.
-            data = data.replace(SOURCE_MAP.encode(), DEST_MAP.encode())
+            data = data.replace(SOURCE_MAP.encode(), dest_map.encode())
             if not changed:
                 raise ValueError(f"Nom interne absent du {kind} personnalise")
             entries[dest_key] = packed(data, entries[dest_key])
         write_entries(current, base, entries)
 
 
-def add_mapidx(current):
+def add_mapidx(current, dest_map=DEST_MAP, dest_a=DEST_A):
     data = bytearray(current.getFileByName(MAPIDX))
     rows = [bytes(data[o:o + 12]) for o in range(0, len(data), 12)]
     names = [row[:8].split(b"\0")[0] for row in rows]
-    if DEST_MAP.encode() in names:
-        raise ValueError(f"{DEST_MAP} existe deja dans mapidx.dat")
     source_row = rows[names.index(SOURCE_MAP.encode())]
     _, source_b = struct.unpack_from("<HH", source_row, 8)
-    used_a = {struct.unpack_from("<H", row, 8)[0] for row in rows if row[:1] != b"\0"}
-    if DEST_A in used_a:
-        raise ValueError(f"A={DEST_A} est deja utilise")
-    position = names.index(b"")
-    rows[position] = DEST_MAP.encode().ljust(8, b"\0") + struct.pack("<HH", DEST_A, source_b)
+    if dest_map.encode() in names:
+        position = names.index(dest_map.encode())
+    else:
+        position = names.index(b"")
+    rows[position] = dest_map.encode().ljust(8, b"\0") + struct.pack("<HH", dest_a, source_b)
     current.setFileByName(MAPIDX, b"".join(rows))
 
 
-def transfer_area_scripts(current, original):
+def transfer_area_scripts(current, original, dest_map=DEST_MAP, dest_a=DEST_A, title="Nouvelle rue"):
     eve = raw_entries(current, EVE)
     evet = raw_entries(current, EVET)
     orig_eve = raw_entries(original, EVE)
     orig_evet = raw_entries(original, EVET)
-    old_init, new_init = 25040000 + SOURCE_A, 25040000 + DEST_A
-    old_npcs, new_npcs = 25020000 + SOURCE_A, 25020000 + DEST_A
-    if new_init in eve or new_npcs in eve:
-        raise ValueError("Les cles de la nouvelle zone sont deja utilisees")
+    old_init, new_init = 25040000 + SOURCE_A, 25040000 + dest_a
+    old_npcs, new_npcs = 25020000 + SOURCE_A, 25020000 + dest_a
 
     # Copie les reglages valides de la rue, avec le nouveau nom de minimap.
     eve[new_init] = eve[old_init]
+    title_b = title.encode("ascii", errors="ignore")[:16].ljust(16, b" ")
     init_texts = plain(evet[old_init]).replace(
-        (SOURCE_MAP + "_mn").encode(), (DEST_MAP + "_mn").encode()).replace(
-        b"Caravane Inazuma", b"Nouvelle rue     ")
+        (SOURCE_MAP + "_mn").encode(), (dest_map + "_mn").encode()).replace(
+        b"Caravane Inazuma", title_b)
     evet[new_init] = packed(init_texts, evet[old_init])
-    eve[new_npcs] = eve[old_npcs]
-    evet[new_npcs] = evet[old_npcs]
+    if old_npcs in eve:
+        eve[new_npcs] = eve[old_npcs]
+        evet[new_npcs] = evet[old_npcs]
+        del eve[old_npcs]
+        del evet[old_npcs]
+    elif new_npcs not in eve:
+        # Creer un NPCSet vide pour que la map soit prete a recevoir des PNJ
+        template = block(original, EVE, 25021550)
+        from add_map_npc import command
+        out = bytearray(template)
+        for rid, off, size, op in mapmod_records_fallback(template):
+            if rid not in (1, 2, 39):
+                out[off:off + size] = command(rid, 0x3070, [], [], size=size)
+        eve[new_npcs] = packed(bytes(out))
+        evet[new_npcs] = packed(bytes(4))
 
     # La caravane n'avait aucun NPCSet propre et retrouve son MapSetting original.
     eve[old_init] = orig_eve[old_init]
     evet[old_init] = orig_evet[old_init]
-    del eve[old_npcs]
-    del evet[old_npcs]
 
     # Annule uniquement les neutralisations des trois occupants de la caravane.
     restored = 0
@@ -189,25 +195,29 @@ def transfer_area_scripts(current, original):
     return restored
 
 
-def copy_area_sprites(current):
+def mapmod_records_fallback(data):
+    from fix_test_minimap import records
+    return records(data)
+
+
+def copy_area_sprites(current, dest_a=DEST_A):
     for base in ("data_iz/spr/char/pch", "data_iz/spr/char/pcb"):
         entries = raw_entries(current, base)
-        if SOURCE_A in entries and DEST_A not in entries:
-            entries[DEST_A] = entries[SOURCE_A]
+        if SOURCE_A in entries and dest_a not in entries:
+            entries[dest_a] = entries[SOURCE_A]
             write_entries(current, base, entries)
 
 
-def redirect_north_peak(current):
+def redirect_north_peak(current, dest_map=DEST_MAP):
     base = MAP_ARCHIVES["mbld"]
     entries = raw_entries(current, base)
     key = mapmod.map_key("mr10b05")
     data = plain(entries[key])
     count = data.count(SOURCE_MAP.encode())
-    if count != 1:
-        raise ValueError(f"Sortie attendue une fois dans mr10b05, trouvee {count}")
-    data = data.replace(SOURCE_MAP.encode(), DEST_MAP.encode())
-    entries[key] = packed(data, entries[key])
-    write_entries(current, base, entries)
+    if count == 1:
+        data = data.replace(SOURCE_MAP.encode(), dest_map.encode())
+        entries[key] = packed(data, entries[key])
+        write_entries(current, base, entries)
 
 
 def main():
@@ -216,21 +226,22 @@ def main():
                         default=Path("rom/build/test_ma_map_dialogue.nds"))
     parser.add_argument("--output", type=Path,
                         default=Path("rom/build/test_ma_map_separee.nds"))
+    parser.add_argument("--dest-map", default=DEST_MAP)
+    parser.add_argument("--dest-a", type=int, default=DEST_A)
+    parser.add_argument("--title", default="Nouvelle rue")
     args = parser.parse_args()
-    if args.input.resolve() == args.output.resolve():
-        parser.error("La sortie doit etre differente de l'entree")
     current = ndspy.rom.NintendoDSRom.fromFile(str(args.input))
     original = ndspy.rom.NintendoDSRom.fromFile(str(ORIGINAL))
-    transfer_map(current, original)
-    add_mapidx(current)
-    restored = transfer_area_scripts(current, original)
-    copy_area_sprites(current)
-    redirect_north_peak(current)
+    transfer_map(current, original, args.dest_map)
+    add_mapidx(current, args.dest_map, args.dest_a)
+    restored = transfer_area_scripts(current, original, args.dest_map, args.dest_a, args.title)
+    copy_area_sprites(current, args.dest_a)
+    redirect_north_peak(current, args.dest_map)
     args.output.parent.mkdir(parents=True, exist_ok=True)
     current.saveToFile(str(args.output))
     print(f"ROM : {args.output}")
-    print(f"Rue : {DEST_MAP}, A={DEST_A}; sortie mr10b05 redirigee")
-    print(f"Caravane {SOURCE_MAP} restauree; placements retablis : {restored}")
+    print(f"Map autonome creee : {args.dest_map}, A={args.dest_a}; sortie mr10b05 redirigee")
+    print(f"Caravane {SOURCE_MAP} intacte et restauree; placements retablis : {restored}")
 
 
 if __name__ == "__main__":

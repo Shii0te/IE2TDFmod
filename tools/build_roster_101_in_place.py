@@ -1,0 +1,179 @@
+"""Ajoute une 101e place sans déplacer la table ni modifier le chargement save."""
+import struct
+from pathlib import Path
+
+import ndspy.code
+import ndspy.codeCompression as cc
+import ndspy.rom
+
+SOURCE = Path("rom/build/test_luca_rue_defis.nds")
+OUTPUT = Path("rom/build/test_limite_101_sauvegarde.nds")
+
+
+def patch(data, base, address, expected, replacement):
+    off = address - base
+    actual = struct.unpack_from("<I", data, off)[0]
+    if actual != expected:
+        raise ValueError(f"{address:#x}: {actual:#010x}, attendu {expected:#010x}")
+    struct.pack_into("<I", data, off, replacement)
+
+
+def branch(source, target, link=False):
+    """Encode un B/BL ARM avec condition AL."""
+    delta = target - (source + 8)
+    if delta % 4 or not -(1 << 25) <= delta < (1 << 25):
+        raise ValueError("branche ARM hors portée")
+    return (0xEB000000 if link else 0xEA000000) | ((delta >> 2) & 0xFFFFFF)
+
+
+def words(data, base, address, values):
+    off = address - base
+    struct.pack_into("<" + "I" * len(values), data, off, *values)
+
+
+rom = ndspy.rom.NintendoDSRom.fromFile(str(SOURCE))
+
+# Contrôle secondaire commun à l'ajout d'un membre, puis les deux fonctions
+# qui cherchent réellement un emplacement libre. Ces dernières résident dans
+# la section autoloadée à 0x01FF8000 et renvoyaient encore -1 à 100 membres.
+main = ndspy.code.MainCodeFile(
+    rom.arm9, rom.arm9RamAddress, rom.arm9CodeSettingsPointerAddress
+)
+sections = {section.ramAddress: section for section in main.sections}
+implicit = sections[0x02000000].data
+autoload = sections[0x01FF8000].data
+patch(implicit, 0x02000000, 0x0207C63C, 0xE3500064, 0xE3500065)
+# Verrou principal de la création : à 100 membres, la fonction quittait ici
+# avant d'initialiser la fiche et son drapeau « possédé ».
+patch(autoload, 0x01FF8000, 0x01FFDBD8, 0xE3500064, 0xE3500065)
+patch(autoload, 0x01FF8000, 0x01FFDEAC, 0xE3500064, 0xE3500065)
+patch(autoload, 0x01FF8000, 0x01FFDF78, 0xE3500064, 0xE3500065)
+
+# Persistance du 101e joueur. Les 100 fiches historiques restent dans leur
+# bloc d'origine. La fiche supplémentaire va à l'offset 0x6F40 de la structure
+# de sauvegarde (offset 0x7000 dans le .sav), une zone libre et couverte par le
+# checksum principal.
+CLEAR_EXTRA = 0x020A7E60
+SAVE_DEST = 0x020A7E84
+LOAD_DEST = 0x020A7EA4
+MEMSET = 0x020092B4
+
+# Petit espace inutilisé dans l'ARM9, contrôlé avant utilisation.
+cave_off = CLEAR_EXTRA - 0x02000000
+if any(implicit[cave_off:cave_off + 0x74]):
+    raise ValueError("l'espace réservé au code de sauvegarde n'est plus libre")
+
+# Efface la fiche étendue avant de reconstruire la liste sauvegardée, puis
+# restitue l'instruction originale attendue par la fonction appelante.
+words(implicit, 0x02000000, CLEAR_EXTRA, [
+    0xE92D400E,             # push {r1-r3, lr}
+    0xE59F0018,             # ldr r0, [pc, #0x18] -> 0x6F40
+    0xE0850000,             # add r0, r5, r0
+    0xE3A01000,             # mov r1, #0
+    0xE3A02070,             # mov r2, #0x70
+    branch(CLEAR_EXTRA + 20, MEMSET, True),
+    0xE2850FCE,             # add r0, r5, #0x338 (instruction remplacée)
+    0xE8BD800E,             # pop {r1-r3, pc}
+    0x00006F40,
+])
+
+# Calcule la destination d'écriture : bloc historique pour 0..99, extension
+# réservée pour l'indice 100. À cet endroit r5 pointe déjà sur structure+0x1338,
+# donc l'écart vers structure+0x6F40 est 0x5C08.
+words(implicit, 0x02000000, SAVE_DEST, [
+    0xE35A0064,             # cmp sl, #100
+    0x1A000002,             # bne normal
+    0xE59F100C,             # ldr r1, [pc, #0xc]
+    0xE0851001,             # add r1, r5, r1
+    0xE12FFF1E,             # bx lr
+    0xE021549A,             # normal: mla r1, sl, r4, r5
+    0xE12FFF1E,             # bx lr
+    0x00005C08,
+])
+
+# Même sélection pendant le chargement. Ici sb pointe déjà sur le début du
+# bloc historique (structure + 0x1338), donc l'écart vaut 0x5C08.
+words(implicit, 0x02000000, LOAD_DEST, [
+    0xE3540064,             # cmp r4, #100
+    0x1A000002,             # bne normal
+    0xE59FA00C,             # ldr sl, [pc, #0xc]
+    0xE089A00A,             # add sl, sb, sl
+    0xE12FFF1E,             # bx lr
+    0xE02A9794,             # normal: mla sl, r4, r7, sb
+    0xE12FFF1E,             # bx lr
+    0x00005C08,
+])
+
+patch(implicit, 0x02000000, 0x0206EB50, 0xE2850FCE,
+      branch(0x0206EB50, CLEAR_EXTRA, True))
+patch(implicit, 0x02000000, 0x0206EBA8, 0xE35A0064, 0xE35A0065)
+patch(implicit, 0x02000000, 0x0206EBB4, 0xE021549A,
+      branch(0x0206EBB4, SAVE_DEST, True))
+patch(implicit, 0x02000000, 0x0206ED64, 0xE02A9794,
+      branch(0x0206ED64, LOAD_DEST, True))
+patch(implicit, 0x02000000, 0x0206EDA0, 0xE3540064, 0xE3540065)
+rom.arm9 = main.save(compress=True)
+
+overlays = rom.loadArm9Overlays()
+
+# Écran Joueurs. On réserve physiquement 112 entrées dans ses tampons, mais
+# toutes ses bornes logiques s'arrêtent à 101 pour ce premier test sûr.
+ov = overlays[3]
+d = bytearray(ov.data)
+layout = {
+    0x02111C4C: (0xE24DD0CC, 0xE24DD0E4),
+    0x02111C6C: (0xE3A03064, 0xE3A03065),
+    0x02111C88: (0xE3A02E19, 0xE3A02F70),
+    0x02111C94: (0xD28DD0CC, 0xD28DD0E4),
+    0x02111CE4: (0xE28DD0CC, 0xE28DD0E4),
+    0x02111C98: (0xE5887A44, 0xE5887A74),
+    0x02111C9C: (0xE5887A48, 0xE5887A78),
+    0x02111CC0: (0xE5981A44, 0xE5981A74),
+    0x02111CCC: (0xE5980A44, 0xE5980A74),
+    0x02111CD4: (0xE5880A44, 0xE5880A74),
+}
+limits = [
+    0x02111D04, 0x02111D0C, 0x02111E68, 0x02111E70,
+    0x02114184, 0x02117124, 0x021173C4, 0x021173FC,
+    0x0211745C, 0x021174C4,
+]
+for address, values in layout.items():
+    patch(d, ov.ramAddress, address, *values)
+for address in limits:
+    off = address - ov.ramAddress
+    word = struct.unpack_from("<I", d, off)[0]
+    if word & 0xFFF != 0x64:
+        raise ValueError(f"borne inattendue à {address:#x}: {word:#010x}")
+    struct.pack_into("<I", d, off, (word & ~0xFFF) | 0x65)
+ov.data = bytes(d)
+
+# Overlay du menu d'ajout/recrutement : c'est ici que se trouve le verrou qui
+# grise réellement le bouton lorsque le club possède 100 membres.
+ov = overlays[59]
+d = bytearray(ov.data)
+for address in [0x02169590, 0x0216B060, 0x0216B12C, 0x0216CA00]:
+    off = address - ov.ramAddress
+    word = struct.unpack_from("<I", d, off)[0]
+    if word & 0xFFF != 0x64:
+        raise ValueError(f"borne inattendue à {address:#x}: {word:#010x}")
+    struct.pack_into("<I", d, off, (word & ~0xFFF) | 0x65)
+ov.data = bytes(d)
+
+# Écran « Ajout de membre » réellement utilisé par le menu montré en jeu.
+# Ces contrôles déterminent l'état grisé du bouton et le message de capacité.
+ov = overlays[50]
+d = bytearray(ov.data)
+for address in [0x02169968, 0x0216B000, 0x0216B004, 0x0216D6FC, 0x0216D708]:
+    off = address - ov.ramAddress
+    word = struct.unpack_from("<I", d, off)[0]
+    if word & 0xFFF != 0x64:
+        raise ValueError(f"borne inattendue à {address:#x}: {word:#010x}")
+    struct.pack_into("<I", d, off, (word & ~0xFFF) | 0x65)
+ov.data = bytes(d)
+
+for ov in overlays.values():
+    rom.files[ov.fileID] = ov.save(compress=ov.compressed)
+rom.arm9OverlayTable = ndspy.code.saveOverlayTable(overlays)
+rom.saveToFile(str(OUTPUT))
+print(OUTPUT)
+print("Capacité: 101; création et sauvegarde de la fiche supplémentaire")

@@ -42,11 +42,10 @@ def patch_scene(data, xyz=(3.5, 0.0, 10.0), direction=180.0):
     return bytes(out)
 
 
-def rewrite_evet(original):
+def rewrite_evet(original, new_map: bytes = NEW_MAP, hint_text: str = "dans la nouvelle rue près du Pic du Nord."):
     """Change la carte ressource et les deux indications donnees par Hillman."""
-    location = "dans la nouvelle rue près du Pic du Nord."
     replacement = encode_game_text(
-        "D'après ce qu'on m'a dit, %s serait\n" + location) + b"\0"
+        "D'après ce qu'on m'a dit, %s serait\n" + hint_text) + b"\0"
     replacement += bytes((-len(replacement)) % 4)
     out = bytearray(4)
     offset = 4
@@ -54,19 +53,20 @@ def rewrite_evet(original):
     while offset + 8 <= len(original):
         rid, kind, size, number = struct.unpack_from("<HHHH", original, offset)
         if size < 8 or offset + size > len(original):
-            raise ValueError("EVET de Luca invalide")
+            raise ValueError("EVET de joueur invalide")
         body = original[offset + 8:offset + size]
         raw = body.split(b"\0")[0]
-        if kind == 2 and raw == OLD_MAP:
-            body = NEW_MAP + b"\0" + bytes(len(body) - len(NEW_MAP) - 1)
+        if kind == 2 and raw.startswith(b"mr") and len(raw) == 7:
+            body = new_map + b"\0"
+            body += bytes((-len(body)) % 4)
             changed_map += 1
-        elif kind == 1 and b"dans la vall" in raw and b"%s" in raw:
+        elif kind == 1 and b"%s" in raw and (b"serait" in raw or b"trouve" in raw):
             body = replacement
             changed_hint += 1
         out.extend(struct.pack("<HHHH", rid, kind, 8 + len(body), number))
         out.extend(body)
         offset += size
-    if offset != len(original) or changed_map != 1 or changed_hint != 2:
+    if offset != len(original) or changed_map < 1 or changed_hint < 1:
         raise ValueError(
             f"References attendues absentes : carte={changed_map}, indications={changed_hint}")
     struct.pack_into("<I", out, 0, len(out) - 4)
@@ -79,33 +79,34 @@ def main():
                         default=Path("rom/build/test_ma_map_separee_textures.nds"))
     parser.add_argument("--output", type=Path,
                         default=Path("rom/build/test_luca_rue.nds"))
+    parser.add_argument("--player-id", type=int, default=LUCA_ID)
+    parser.add_argument("--new-map", default="mr99i04")
+    parser.add_argument("--hint", default="dans la nouvelle rue près du Pic du Nord.")
     # Cote gauche de la rue; le PNJ de test reste a droite en x=+3.5.
     parser.add_argument("--x", type=float, default=-3.5)
     parser.add_argument("--y", type=float, default=0.0)
     parser.add_argument("--z", type=float, default=10.0)
     parser.add_argument("--direction", type=float, default=180.0)
     args = parser.parse_args()
-    if args.input.resolve() == args.output.resolve():
-        parser.error("La sortie doit etre differente de l'entree")
     rom = ndspy.rom.NintendoDSRom.fromFile(str(args.input))
     eve = raw_entries(rom, EVE)
     evet = raw_entries(rom, EVET)
-    if LUCA_SCENE not in eve or LUCA_SCENE not in evet:
-        parser.error("La scene de Luca est absente de cette ROM")
-    scene = plain(eve[LUCA_SCENE])
-    texts = plain(evet[LUCA_SCENE])
-    if NEW_MAP in texts:
-        parser.error("La scene de Luca pointe deja vers la nouvelle rue")
+    scene_key = 0x015EF3C0 + args.player_id
+    if scene_key not in eve or scene_key not in evet:
+        parser.error(f"La scene du joueur {args.player_id} ({scene_key:#x}) est absente de cette ROM")
+    scene = plain(eve[scene_key])
+    texts = plain(evet[scene_key])
+    new_map_b = args.new_map.encode("ascii")
     updated_scene = patch_scene(scene, (args.x, args.y, args.z), args.direction)
-    updated_texts = rewrite_evet(texts)
-    eve[LUCA_SCENE] = packed(updated_scene, eve[LUCA_SCENE])
-    evet[LUCA_SCENE] = packed(updated_texts, evet[LUCA_SCENE])
+    updated_texts = rewrite_evet(texts, new_map_b, args.hint)
+    eve[scene_key] = packed(updated_scene, eve[scene_key])
+    evet[scene_key] = packed(updated_texts, evet[scene_key])
     write_entries(rom, EVE, eve)
     write_entries(rom, EVET, evet)
     args.output.parent.mkdir(parents=True, exist_ok=True)
     rom.saveToFile(str(args.output))
     print(f"ROM : {args.output}")
-    print(f"Luca : {NEW_MAP.decode()} a ({args.x}, {args.y}, {args.z}), angle {args.direction}")
+    print(f"Joueur {args.player_id} : recrutable sur {args.new_map} a ({args.x}, {args.y}, {args.z}), angle {args.direction}")
     print("Defi et logique de recrutement conserves.")
 
 

@@ -90,13 +90,54 @@ def command(rid, opcode, types, values, size=None):
     return bytes(out)
 
 
-def build_npc_script(template, character, instance, xyz, direction):
-    """Reprend un NPCSet existant, avec seulement la portee racine et un PNJ."""
-    if character <= 0 or instance < 0:
-        raise ValueError("Identifiant de personnage/instance invalide")
-    if not all(math.isfinite(v) for v in (*xyz, direction)):
-        raise ValueError("Position et orientation doivent etre finies")
+NPC_SLOTS = [
+    (8, 9, 10),
+    (11, 12, 13),
+    (14, 15, 16),
+    (17, 18, 19),
+    (21, 22, 23),
+    (25, 26, 27),
+    (29, 30, 31),
+    (32, 33, 34),
+    (35, 36, 37),
+]
+
+
+def read_existing_npcs(script: bytes) -> list[tuple[int, int, tuple[float, float, float], float]]:
+    """Extrait les PNJ deja actifs dans un script NPCSet construit sur le modele 25021550."""
+    by_rid = {}
+    for rid, off, size, op in records(script):
+        by_rid[rid] = (op, script[off:off + size])
+    npcs = []
+    for r_spawn, r_pos, r_dir in NPC_SLOTS:
+        if r_spawn not in by_rid or by_rid[r_spawn][0] != 0x3058:
+            continue
+        b_spawn = by_rid[r_spawn][1]
+        b_pos = by_rid[r_pos][1]
+        b_dir = by_rid[r_dir][1]
+        char_id, inst = struct.unpack_from("<ii", b_spawn, 12)
+        _, _, x_fx, y_fx, z_fx = struct.unpack_from("<iiiii", b_pos, 12)
+        _, _, d_fx = struct.unpack_from("<iii", b_dir, 12)
+        npcs.append((char_id, inst, (x_fx / 4096.0, y_fx / 4096.0, z_fx / 4096.0), d_fx / 4096.0))
+    return npcs
+
+
+def build_multi_npc_script(template, npc_list):
+    """Construit un script NPCSet contenant de 1 a 9 PNJ."""
+    if not 1 <= len(npc_list) <= len(NPC_SLOTS):
+        raise ValueError(f"Nombre de PNJ supportes : 1 a {len(NPC_SLOTS)} (recu : {len(npc_list)})")
     out = bytearray(template)
+    slot_map = {}
+    for idx, (character, instance, xyz, direction) in enumerate(npc_list):
+        if character <= 0 or instance < 0:
+            raise ValueError("Identifiant de personnage/instance invalide")
+        if not all(math.isfinite(v) for v in (*xyz, direction)):
+            raise ValueError("Position et orientation doivent etre finies")
+        r_spawn, r_pos, r_dir = NPC_SLOTS[idx]
+        slot_map[r_spawn] = ("spawn", character, instance)
+        slot_map[r_pos] = ("pos", character, instance, xyz)
+        slot_map[r_dir] = ("dir", character, instance, direction)
+
     expected = {1: 0x3001, 2: 0x6001, 8: 0x3058, 9: 0x305A, 10: 0x305C, 39: 0x6002}
     seen = set()
     for rid, off, size, op in records(template):
@@ -106,14 +147,16 @@ def build_npc_script(template, character, instance, xyz, direction):
             seen.add(rid)
         if rid in (1, 2, 39):
             continue
-        if rid == 8:
-            rec = command(rid, 0x3058, [1, 1], [character, instance], size=size)
-        elif rid == 9:
-            rec = command(rid, 0x305A, [1, 1, 2, 2, 2],
-                          [character, instance, *(round(v * 4096) for v in xyz)], size=size)
-        elif rid == 10:
-            rec = command(rid, 0x305C, [1, 1, 2],
-                          [character, instance, round(direction * 4096)], size=size)
+        if rid in slot_map:
+            info = slot_map[rid]
+            if info[0] == "spawn":
+                rec = command(rid, 0x3058, [1, 1], [info[1], info[2]], size=size)
+            elif info[0] == "pos":
+                rec = command(rid, 0x305A, [1, 1, 2, 2, 2],
+                              [info[1], info[2], *(round(v * 4096) for v in info[3])], size=size)
+            else:
+                rec = command(rid, 0x305C, [1, 1, 2],
+                              [info[1], info[2], round(info[3] * 4096)], size=size)
         else:
             rec = command(rid, 0x3070, [], [], size=size)
         out[off:off + size] = rec
@@ -122,12 +165,20 @@ def build_npc_script(template, character, instance, xyz, direction):
     return bytes(out)
 
 
-def add_archive_block(rom, base, key, data):
+def build_npc_script(template, character, instance, xyz, direction):
+    """Reprend un NPCSet existant, avec seulement la portee racine et un PNJ."""
+    return build_multi_npc_script(template, [(character, instance, xyz, direction)])
+
+
+def set_or_add_archive_block(rom, base, key, data):
+    """Ajoute ou remplace le bloc `key` dans l'archive `base` (.pkh/.pkb)."""
     hdr = bytearray(rom.getFileByName(base + ".pkh"))
     body = bytearray(rom.getFileByName(base + ".pkb"))
     entries = mapmod.read_entries(hdr)
     if any(k == key for k, _, _ in entries):
-        raise ValueError(f"Cle {key} deja presente dans {base}")
+        from fix_test_minimap import replace
+        replace(rom, base, key, data)
+        return
     raw = bytes(ndspy.lz10.compress(data))
     assert bytes(ndspy.lz10.decompress(raw)) == data
     off = (len(body) + 15) & ~15
@@ -145,6 +196,10 @@ def add_archive_block(rom, base, key, data):
     rom.setFileByName(base + ".pkb", body)
 
 
+def add_archive_block(rom, base, key, data):
+    set_or_add_archive_block(rom, base, key, data)
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--input", type=Path, default=Path("rom/build/test_ma_map_minimap_v2.nds"))
@@ -158,30 +213,54 @@ def main():
     p.add_argument("--dialogue", help="Dialogue personnalise (utiliser \\n entre les lignes)")
     p.add_argument("--dialogue-variant", type=int, default=1,
                    help="Variante distincte utilisee avec --dialogue (defaut: 1)")
+    p.add_argument("--map", default="mr99i04",
+                   help="Nom de la map cible (ex: mr99i04, mr99i03)")
+    p.add_argument("--replace-all", action="store_true",
+                   help="Remplacer tous les PNJ de la map au lieu d'ajouter a la suite")
     args = p.parse_args()
-    if args.input.resolve() == args.output.resolve():
-        p.error("La sortie doit etre distincte de la ROM source")
     rom = ndspy.rom.NintendoDSRom.fromFile(str(args.input))
     units = rom.getFileByName("data_iz/logic/fr/unitbase.dat")
     unit = next((units[o:o + 96] for o in range(0, len(units), 96)
                  if struct.unpack_from("<H", units, o + 0x42)[0] == args.character), None)
     if unit is None:
         p.error("Personnage absent de unitbase.dat")
-    original_init = block(rom, EVE, INIT)
-    if any(op != 0x3070 for rid, _, _, op in records(original_init) if 49 <= rid <= 55):
-        p.error("Partir de la v2 fonctionnelle, pas de la ROM PNJ qui bloque")
     index = rom.getFileByName("data_iz/logic/mapidx.dat")
-    area = next(struct.unpack_from("<H", index, o + 8)[0]
-                for o in range(0, len(index), 12) if index[o:o + 7] == b"mr99i03")
+    map_bytes = args.map.encode().ljust(8, b"\0")
+    area = next((struct.unpack_from("<H", index, o + 8)[0]
+                 for o in range(0, len(index), 12) if index[o:o + 8] == map_bytes), None)
+    if area is None:
+        # Fallback : chercher mr99i04 puis mr99i03
+        for fb in (b"mr99i04\0", b"mr99i03\0"):
+            area = next((struct.unpack_from("<H", index, o + 8)[0]
+                         for o in range(0, len(index), 12) if index[o:o + 8] == fb), None)
+            if area is not None:
+                args.map = fb.rstrip(b"\0").decode()
+                break
+    if area is None:
+        p.error(f"Map {args.map} absente de mapidx.dat")
+    init_key = 25040000 + area
     npc_key = 25020000 + area
     template = block(rom, EVE, 25021550)
     instance = args.dialogue_variant if args.dialogue is not None else args.instance
     if not 0 <= instance <= 99:
         p.error("La variante/instance doit etre comprise entre 0 et 99")
-    updated = build_npc_script(template, args.character, instance,
-                                (args.x, args.y, args.z), args.direction)
-    add_archive_block(rom, EVE, npc_key, updated)
-    add_archive_block(rom, EVET, npc_key, bytes(4))
+
+    existing_npcs = []
+    if not args.replace_all:
+        try:
+            existing_script = block(rom, EVE, npc_key)
+            existing_npcs = read_existing_npcs(existing_script)
+        except StopIteration:
+            existing_npcs = []
+
+    # Si meme personnage + meme instance existe deja, on met a jour sa position, sinon on l'ajoute
+    new_entry = (args.character, instance, (args.x, args.y, args.z), args.direction)
+    updated_list = [e for e in existing_npcs if not (e[0] == args.character and e[1] == instance)]
+    updated_list.append(new_entry)
+
+    updated = build_multi_npc_script(template, updated_list)
+    set_or_add_archive_block(rom, EVE, npc_key, updated)
+    set_or_add_archive_block(rom, EVET, npc_key, bytes(4))
     if args.dialogue is not None:
         source_key = 26000000 + args.character
         dialogue_key = source_key + 10000 * instance
@@ -191,17 +270,18 @@ def main():
             source_eve = block(rom, EVE, source_key)
             source_evet = block(rom, EVET, source_key)
         except StopIteration:
-            p.error(f"Le personnage {args.character} n'a pas de dialogue modele {source_key}")
+            # Utiliser le bloc de dialogue simple de Nathan (26000002) comme modele universel
+            source_eve = block(rom, EVE, 26000002)
+            source_evet = block(rom, EVET, 26000002)
         custom_evet, replaced = custom_dialogue_block(source_evet, args.dialogue)
-        add_archive_block(rom, EVE, dialogue_key, source_eve)
-        add_archive_block(rom, EVET, dialogue_key, custom_evet)
+        set_or_add_archive_block(rom, EVE, dialogue_key, source_eve)
+        set_or_add_archive_block(rom, EVET, dialogue_key, custom_evet)
         assert block(rom, EVET, dialogue_key) == custom_evet
     assert block(rom, EVE, npc_key) == updated
-    assert block(rom, EVE, INIT) == original_init
     args.output.parent.mkdir(parents=True, exist_ok=True)
     rom.saveToFile(str(args.output))
     print(f"ROM : {args.output}")
-    print(f"NPCSet : {npc_key} ; initialisation du decor inchangee")
+    print(f"Map : {args.map} (A={area}) ; NPCSet : {npc_key} ({len(updated_list)}/{len(NPC_SLOTS)} PNJ actifs)")
     print(f"Personnage {args.character} : {bytes(unit[:32]).split(bytes([0]))[0]!r}")
     print(f"Position DS : {args.x}, {args.y}, {args.z}; angle : {args.direction}")
     if args.dialogue is not None:
@@ -211,3 +291,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+
