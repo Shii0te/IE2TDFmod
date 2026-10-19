@@ -3,7 +3,7 @@
 Le menu de voyage n'est pas une porte 0x4027. Dans les scripts mr_mbld du jeu,
 il est créé par deux enregistrements consécutifs :
   * 0x4020 : volume de déclenchement ;
-  * 0x4021 : action de type 16, événement 431.
+  * 0x4021 : action de type 10, suivie de l'identifiant de destination globale.
 
 Usage :
   python tools/add_map_travel_exit.py entree.nds sortie.nds mr99i05 \
@@ -26,15 +26,16 @@ from separate_custom_map import MAP_ARCHIVES, packed, plain, raw_entries, write_
 ZONE_OP = 0x4020
 ACTION_OP = 0x4021
 END_OP = 0x4029
-TRAVEL_KIND = 16
-TRAVEL_EVENT = 431
+TRAVEL_KIND = 10
+RECOVERY_HINT_KIND = 16
+RECOVERY_HINT_EVENT = 431
 
 
 def fields_offset(record: bytes | bytearray) -> int:
     return 8 + 4 * ((record[6] + 7) >> 3)
 
 
-def find_travel_template(mbld: bytes) -> tuple[bytes, bytes]:
+def find_travel_template(mbld: bytes, location_id: int | None = None) -> tuple[bytes, bytes]:
     """Extrait un couple zone/action de voyage déjà utilisé par le jeu."""
     recs, _ = add_map_door.parse(mbld)
     for i in range(len(recs) - 1):
@@ -44,12 +45,14 @@ def find_travel_template(mbld: bytes) -> tuple[bytes, bytes]:
             continue
         action = mbld[ao:ao + al]
         base = fields_offset(action)
-        if len(action) >= base + 8 and struct.unpack_from("<2i", action, base) == (TRAVEL_KIND, TRAVEL_EVENT):
-            return mbld[zo:zo + zl], action
+        if len(action) >= base + 8:
+            kind, dest = struct.unpack_from("<2i", action, base)
+            if kind == TRAVEL_KIND and (location_id is None or dest == location_id):
+                return mbld[zo:zo + zl], action
     raise ValueError("aucun modèle de sortie Carte/Caravane/Retour dans la map source")
 
 
-def add_travel_exit(target: bytes, template: tuple[bytes, bytes], xyz, size) -> bytes:
+def add_travel_exit(target: bytes, template: tuple[bytes, bytes], xyz, size, location_id: int) -> bytes:
     d = bytearray(target)
     recs, tail = add_map_door.parse(d)
     nrec, ntail = struct.unpack_from("<HH", d, 0x0C)
@@ -61,6 +64,7 @@ def add_travel_exit(target: bytes, template: tuple[bytes, bytes], xyz, size) -> 
     new_id = recs[-1][1]
     struct.pack_into("<H", zone, 0, new_id)
     struct.pack_into("<H", action, 0, new_id + 1)
+    struct.pack_into("<2i", action, fields_offset(action), TRAVEL_KIND, int(location_id))
 
     q = lambda v: round(float(v) * 4096)
     zbase = fields_offset(zone)
@@ -91,17 +95,19 @@ def check_travel_exit(mbld: bytes) -> list[dict]:
             continue
         action = mbld[ao:ao + al]
         abase = fields_offset(action)
-        if struct.unpack_from("<2i", action, abase) != (TRAVEL_KIND, TRAVEL_EVENT):
+        kind, location_id = struct.unpack_from("<2i", action, abase)
+        if kind != TRAVEL_KIND:
             continue
         zone = mbld[zo:zo + zl]
         zbase = fields_offset(zone)
         pos = [v / 4096 for v in struct.unpack_from("<3i", zone, zbase + 4)]
         dims = [v / 4096 for v in struct.unpack_from("<3i", zone, zbase + 16)]
-        out.append({"zone_record": zid, "action_record": aid, "position": pos, "size": dims})
+        out.append({"zone_record": zid, "action_record": aid, "location_id": location_id,
+                    "position": pos, "size": dims})
     return out
 
 
-def apply(rom, map_name: str, xyz, size, template_map="mr02b04") -> dict:
+def apply(rom, map_name: str, xyz, size, location_id: int, template_map="mr02b04") -> dict:
     entries = raw_entries(rom, MAP_ARCHIVES["mbld"])
     target_key = mapmod.map_key(map_name)
     template_key = mapmod.map_key(template_map)
@@ -111,7 +117,7 @@ def apply(rom, map_name: str, xyz, size, template_map="mr02b04") -> dict:
         raise ValueError(f"map modèle absente : {template_map}")
     target_raw = entries[target_key]
     result = add_travel_exit(
-        plain(target_raw), find_travel_template(plain(entries[template_key])), xyz, size
+        plain(target_raw), find_travel_template(plain(entries[template_key])), xyz, size, location_id
     )
     found = check_travel_exit(result)
     entries[target_key] = packed(result, target_raw)
@@ -126,10 +132,12 @@ def main():
     p.add_argument("map")
     p.add_argument("--zone", type=float, nargs=3, required=True, metavar=("X", "Y", "Z"))
     p.add_argument("--size", type=float, nargs=3, default=(3.0, 3.0, 3.0), metavar=("LX", "LY", "LZ"))
+    p.add_argument("--location-id", type=int, default=13,
+                   help="point de la carte utilisé comme position courante (13=Raimon, 15=rivière, 18=gare)")
     p.add_argument("--template-map", default="mr02b04")
     a = p.parse_args()
     rom = ndspy.rom.NintendoDSRom.fromFile(str(a.input))
-    info = apply(rom, a.map, a.zone, a.size, a.template_map)
+    info = apply(rom, a.map, a.zone, a.size, a.location_id, a.template_map)
     a.output.parent.mkdir(parents=True, exist_ok=True)
     rom.saveToFile(str(a.output))
     print(f"{a.map} : sortie de voyage ajoutée : {info}")

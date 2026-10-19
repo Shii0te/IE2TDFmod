@@ -242,13 +242,18 @@ et **Retour** ne sont pas des portes `0x4027`. Dans `mr_mbld`, elles sont
 formées de deux enregistrements consécutifs :
 
 - `0x4020` décrit le volume de déclenchement (position et dimensions) ;
-- `0x4021` contient l'action, avec les deux premiers champs `16, 431`.
+- `0x4021` contient l'action, avec le type `10` puis l'identifiant du point de
+  carte : `13` pour Raimon, `15` pour la rivière, `18` pour la gare, etc.
 
-Cette signature est identique sur la rivière (`mr02b04`), la gare
+Cette structure est identique sur la rivière (`mr02b04`), la gare
 (`mr02b07`), la cour du collège (`mr07b01`) et Hokkaido. Le script
 `tools/add_map_travel_exit.py` clone ce couple depuis une map originale et
 l'ajoute proprement avant le marqueur de fin `0x4029`, en mettant à jour les
 tailles et le nombre d'enregistrements du SSD.
+
+La paire `16, 431`, d'abord prise pour le voyage, déclenche en réalité le
+tutoriel des sources de récupération de PT/PE. Elle est conservée comme
+signature connue pour un futur éditeur de points interactifs.
 
 La carte globale est gérée séparément par l'overlay ARM9 48. Il charge :
 
