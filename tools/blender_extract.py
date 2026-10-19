@@ -69,7 +69,7 @@ for ob in objs:
         })
         if mat and mat.name not in materials:
             img = None
-            if mat.use_nodes:
+            if getattr(mat, "node_tree", None):          # (mat.use_nodes est obsolete en 5.2 et fait planter Blender en mode -b)
                 for nd in mat.node_tree.nodes:
                     if nd.type == "TEX_IMAGE" and nd.image:
                         img = nd.image

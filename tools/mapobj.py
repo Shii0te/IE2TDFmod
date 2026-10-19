@@ -307,11 +307,12 @@ def add_pieces(m, objs, pos, uvs, used_objs, tex_dims, merge=True):
     return created, total_polys, total_verts
 
 
-def import_textures(name, btx, src_models, tex_dir: Path, Kd: int, tex_dims):
+def import_textures(name, btx, src_models, tex_dir: Path, Kd: int, tex_dims, additions=None):
     """Lit les PNG modifies de tex_dir, re-encode ceux qui different de l'original, reecrit le BTX0 du clone.
     Renvoie (remplacements, renommages de palettes) ; met a jour tex_dims avec les nouvelles dimensions."""
     from PIL import Image
-    if not tex_dir.is_dir():
+    additions = additions or {}
+    if not tex_dir.is_dir() and not additions:
         return {}, {}
     pal_name_of = {}
     for _, _, m0 in src_models:
@@ -322,7 +323,7 @@ def import_textures(name, btx, src_models, tex_dir: Path, Kd: int, tex_dims):
     repl = {}
     for i, t in enumerate(btx.textures):
         png = tex_dir / f"{t.name}.png"
-        if not png.exists():
+        if not png.exists() or t.name in additions:
             continue
         orig = btx0.decode(btx, t, pal_by_name.get(pal_name_of.get(t.name)) or btx.palette_for(i))
         new = Image.open(png).convert("RGBA")
@@ -338,11 +339,15 @@ def import_textures(name, btx, src_models, tex_dir: Path, Kd: int, tex_dims):
         repl[t.name] = (fmt, new.width, new.height, t.transp0, data, palb)
         tex_dims[t.name] = new.size
     renames = {}
-    if repl:
-        out, renames = btx0write.write_btx0(btx, repl, return_renames=True)
+    if repl or additions:
+        out, renames = btx0write.write_btx0(btx, repl, return_renames=True, additions=additions)
         mapmod.replace_block(NSBTX, Kd, out)
-        print(f"textures : {len(repl)} modifiee(s) : {sorted(repl)[:6]}{' ...' if len(repl) > 6 else ''}"
-              f"{', ' + str(len(renames)) + ' palette(s) dediee(s)' if renames else ''}")
+        if repl:
+            print(f"textures : {len(repl)} modifiee(s) : {sorted(repl)[:6]}{' ...' if len(repl) > 6 else ''}"
+                  f"{', ' + str(len([r for r in renames.values() if r[0]])) + ' palette(s) dediee(s)' if renames else ''}")
+        if additions:
+            added = sum(len(v[4]) + len(v[5]) for v in additions.values())
+            print(f"textures : {len(additions)} ajoutee(s) ({added} octets de donnees et palettes)")
     return repl, renames
 
 

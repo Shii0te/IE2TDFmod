@@ -8,12 +8,14 @@ La limite originale de 100 joueurs a ete portee a **112**. Tests en jeu :
 - nouveaux joueurs visibles immediatement ;
 - 101e joueur conserve apres sauvegarde et rechargement ;
 - navigation correcte sur 14 pages de 8, sans page 0 ;
+- affichage correct du compteur jusqu'a `14/14` ;
 - menu principal sur 7 pages de 16.
 
-ROM : `rom/build/test_limite_112_pagination_v3.nds`.
+ROM : `rom/build/test_limite_112_pagination_v4.nds`.
 Constructeur : `tools/build_roster_112.py`.
 
-Probleme restant : le denominateur visuel affiche encore `/13` sur la page 14.
+Le constructeur v4 remplace aussi le total statique `/13` par `/14`, correction
+confirmee en jeu.
 
 ## Modele memoire
 
@@ -77,6 +79,10 @@ La zone etendue est dans le CRC principal et est effacee avant serialisation.
 
 La navigation originale employait une multiplication magique pour un modulo 13.
 Le correctif final utilise un rebouclage explicite sur `0..13`.
+
+Le numero courant est dessine dynamiquement par `0x0216AACC`. Le total, lui,
+est cree dans `0x0216A604` avec deux sprites numeriques fixes. L'instruction a
+`0x0216A6CC` selectionnait le sprite `3`; elle selectionne maintenant `4`.
 
 ## Limites
 

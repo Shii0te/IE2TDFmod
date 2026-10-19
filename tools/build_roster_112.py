@@ -7,7 +7,7 @@ import ndspy.codeCompression as cc
 import ndspy.rom
 
 SOURCE = Path("rom/build/test_luca_rue_defis.nds")
-OUTPUT = Path("rom/build/test_limite_112_pagination_v3.nds")
+OUTPUT = Path("rom/build/test_limite_112_pagination_v4.nds")
 
 
 def patch(data, base, address, expected, replacement):
@@ -210,6 +210,12 @@ for address, expected, replacement in [
     if actual != expected:
         raise ValueError(f"calcul de pagination inattendu à {address:#x}")
     struct.pack_into("<8I", d, off, *replacement)
+
+# Le total affiché à droite de la barre de pages n'est pas calculé : la
+# routine de construction de l'interface instancie littéralement les sprites
+# « 1 » et « 3 ». La navigation comporte maintenant 14 pages, donc remplace
+# uniquement le second chiffre statique par le sprite « 4 ».
+patch(d, ov.ramAddress, 0x0216A6CC, 0xE3A00003, 0xE3A00004)
 ov.data = bytes(d)
 
 for ov in overlays.values():

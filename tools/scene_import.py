@@ -11,7 +11,9 @@ Les textures dont l'image differe de l'original sont ré-encodees (import_textur
 Collisions 'auto' : sols = faces tournees vers le haut au niveau du sol, murs = faces verticales qui touchent ce niveau,
 plus des murs le long du bord des sols ; groupe 0 = murs, groupe 1 = sols.
 """
+import hashlib
 import json
+import re
 import struct
 import sys
 from collections import Counter, defaultdict
@@ -26,9 +28,11 @@ import bmd0
 import bmd0scene
 import bmd0write
 import btx0
+import btx0write
 import gxenc
 import mapmod
 import mapobj
+import material_index
 import pk_lib
 
 R_DS = np.array([[1, 0, 0], [0, 0, 1], [0, -1, 0]], float)      # (x, y, z)_blender -> (x, z, -y)
@@ -46,6 +50,156 @@ def load_scene(folder: Path):
             polys.append((p["m"], [(V[p["v"][k]], p["uv"][k] if p["uv"] else (0.0, 0.0),
                                     tuple(p["c"][k]) if p["c"] else (31, 31, 31)) for k in range(n)]))
     return sc, polys
+
+
+# ------------------------------------------------------------------------------------------------ materiaux
+
+MAT_FIELDS = "<HHIIIIIIHHHHII"
+TEX_SIZES = (8, 16, 32, 64, 128, 256, 512, 1024)
+FMT_CAP = {1: 32, 2: 4, 3: 16, 4: 256, 6: 8}
+
+
+def norm_name(n: str) -> str:
+    """Retire le suffixe .001/.005... ajoute par Blender aux doublons."""
+    return re.sub(r"\.\d{3}$", "", n)
+
+
+def tex_base(img: str) -> str:
+    """'mr09i04t28.png.001' -> 'mr09i04t28'."""
+    return norm_name(re.sub(r"\.png(?=(\.\d{3})?$)", "", img, flags=re.I))
+
+
+def material_from_raw(name: str, raw: bytes):
+    f = struct.unpack_from(MAT_FIELDS, raw, 0)
+    return bmd0.Material(name, *f[2:], raw=bytes(raw))
+
+
+def prepare_scene_materials(folder: Path, sc, png_dir: Path):
+    """Regroupe les materiaux Blender (suffixes .NNN retires) et ecrit une image par texture distincte.
+
+    Deux materiaux Blender ne sont fusionnes que s'ils ont le meme nom de base, la meme image (contenu identique)
+    et le meme reglage de face cachee ; sinon ils restent separes (suffixe _1, _2...). Idem pour les textures.
+    Renvoie (nom Blender -> nom final, specs {nom final: {...}}, textures {nom final: image RGBA})."""
+    png_dir.mkdir(parents=True, exist_ok=True)
+    for old in png_dir.glob("*.png"):
+        old.unlink()
+    infos = sc["materials"]
+    cache = {}
+
+    def image_of(img, size):
+        if img not in cache:
+            w, h = size
+            raw = (folder / "tex" / f"{img}.rgba").read_bytes()
+            arr = np.frombuffer(raw, np.uint8).reshape(h, w, 4)[::-1]
+            cache[img] = (hashlib.md5(raw).hexdigest(), Image.fromarray(np.ascontiguousarray(arr)))
+        return cache[img]
+
+    groups = defaultdict(dict)                 # nom de base -> {(base image, md5, culling): [noms Blender]}
+    variants = defaultdict(list)               # base d'image -> [md5]
+    for bl, info in infos.items():
+        img = info["image"]
+        md5 = tb = None
+        if img:
+            md5, _ = image_of(img, info["size"])
+            tb = tex_base(img)
+            if md5 not in variants[tb]:
+                variants[tb].append(md5)
+        groups[norm_name(bl)].setdefault((tb, md5, bool(info["culling"])), []).append(bl)
+    matmap, specs, textures = {}, {}, {}
+    for base, keys in groups.items():
+        for k, ((tb, md5, culling), names) in enumerate(keys.items()):
+            final = base if k == 0 else f"{base[:13]}_{k}"
+            ftex = None
+            if tb:
+                v = variants[tb].index(md5)
+                ftex = tb if v == 0 else f"{tb[:13]}_{v}"
+                if ftex not in textures:
+                    img = infos[names[0]]["image"]
+                    textures[ftex] = image_of(img, infos[names[0]]["size"])[1]
+                    textures[ftex].save(png_dir / f"{ftex}.png")
+            specs[final] = {"base": base, "tex": ftex, "tex_base": tb, "culling": culling, "blender": names}
+            for bl in names:
+                matmap[bl] = final
+            if k:
+                print(f"  ATTENTION : '{base}' existe en plusieurs variantes (image ou face cachee differente) -> '{final}'")
+    return matmap, specs, textures
+
+
+def resolve_materials(specs, tmpl, idx):
+    """Enregistrements de materiaux : map de base, sinon autre map du jeu (index), sinon cree a partir d'un modele.
+    Renvoie (liste de bmd0.Material, {origine: [noms]}, {nom: map source})."""
+    by_name = {m.name: m for m in tmpl.materials}
+    donor = Counter(m.raw for m in tmpl.materials).most_common(1)[0][0]
+    out, report, src_map = [], defaultdict(list), {}
+    for final, sp in specs.items():
+        base = sp["base"]
+        if base in by_name:
+            raw, origin = by_name[base].raw, "map de base"
+        else:
+            cands = idx.get(base, [])
+            hints = re.findall(r"mr\d\d[a-z]\d\d", base + " " + (sp["tex_base"] or ""))
+            cand = next((c for h in hints for c in cands if c["map"] == h), cands[0] if cands else None)
+            if cand:
+                raw, origin = bytes.fromhex(cand["raw"]), f"jeu : {cand['map']}"
+                src_map[final] = cand["map"]
+            else:
+                raw, origin = donor, "cree (aucun equivalent dans le jeu)"
+        raw = bytearray(raw)
+        attr = struct.unpack_from("<I", raw, 12)[0]
+        if sp["culling"] != ((attr & 0xC0) == 0x80):           # face cachee : 0x80 = on ne dessine que l'avant
+            struct.pack_into("<I", raw, 12, (attr & ~0xC0) | (0x80 if sp["culling"] else 0xC0))
+        m = material_from_raw(final, bytes(raw))
+        m.texture, m.palette = sp["tex"], None
+        out.append(m)
+        report[origin].append(final)
+    return out, report, src_map
+
+
+def encode_new_texture(name, img, src):
+    """Image RGBA -> (fmt, w, h, transp0, donnees, palette). `src` = (fmt, transp0) de la texture d'origine ou None."""
+    img = img.convert("RGBA")
+    w, h = img.size
+    if w not in TEX_SIZES or h not in TEX_SIZES:
+        raise ValueError(f"texture {name} : {w}x{h} (puissances de 2 de 8 a 1024 requises)")
+    arr = np.array(img)
+    a = arr[:, :, 3]
+    opaque = a >= 128
+    n = len({tuple(p) for p in arr[opaque][:, :3]}) if opaque.any() else 1
+    semi = bool(((a >= 8) & (a <= 247)).any() and ((a > 8) & (a < 247)).sum() > 0)
+    clear = bool((a < 128).any())
+    need = n + (1 if clear and not semi else 0)
+    fmt = src[0] if src and src[0] in (1, 2, 3, 4, 6, 7) else None
+    if fmt in FMT_CAP and need > FMT_CAP[fmt]:
+        fmt = None
+    if semi and fmt not in (1, 6, 7):
+        fmt = None
+    if fmt is None:
+        if semi:
+            fmt = 6 if n <= 8 else 1 if n <= 32 else 7
+        else:
+            fmt = 3 if need <= 16 else 4 if need <= 256 else 7
+    transp0 = fmt in (2, 3, 4) and (clear or bool(src and src[1]))
+    data, pal = btx0write.encode_image(img, fmt, transp0)
+    return fmt, w, h, transp0, data, pal
+
+
+_btx_cache = {}
+
+
+def source_texture(tb, maps):
+    """(fmt, transp0) de la texture `tb` dans la premiere des maps `maps` qui la contient."""
+    for mp in maps:
+        if mp not in _btx_cache:
+            try:
+                _btx_cache[mp] = btx0.Btx0(pk_lib.block(mapobj.NSBTX, mapmod.map_key(mp)))
+            except Exception:
+                _btx_cache[mp] = None
+        b = _btx_cache[mp]
+        if b:
+            t = next((t for t in b.textures if t.name == tb), None)
+            if t:
+                return (t.fmt, t.transp0)
+    return None
 
 
 def write_scene_pngs(folder: Path, sc, outdir: Path):
@@ -70,14 +224,15 @@ def render_prefix(rc: bytes) -> bytes:
         p += 1 + (2 + 3 * rc[p + 2] if op == 0x09 else bmd0scene.PARAM_LEN[op])
 
 
-def build_pieces(polys, tmpl, M, tex_dims, merge):
+def build_pieces(polys, tmpl, M, tex_dims, merge, materials=None):
     """Regroupe les polygones par materiau -> (materiaux utilises, pieces)."""
     Minv = np.linalg.inv(M)
     by_mat = defaultdict(list)
     for mat, corners in polys:
         by_mat[mat].append(corners)
-    order = [m for m in tmpl.materials if m.name in by_mat]
-    missing = [n for n in by_mat if n not in {m.name for m in tmpl.materials}]
+    materials = tmpl.materials if materials is None else materials
+    order = [m for m in materials if m.name in by_mat]
+    missing = [n for n in by_mat if n not in {m.name for m in materials}]
     if missing:
         raise ValueError(f"materiaux absents du modele d'origine : {missing[:5]} (utiliser des materiaux du jeu)")
     pieces, mats, stats = [], [], []
@@ -239,6 +394,11 @@ def apply_collisions(name, dest, polys, mode, sc=None):
 
 def import_scene(folder: Path, name: str, dest: str, collision="auto", merge=True):
     sc, polys = load_scene(folder)
+    png_dir = folder / "png"
+    matmap, specs, textures = prepare_scene_materials(folder, sc, png_dir)
+    if any(mat is None for mat, _c in polys):
+        raise ValueError("des polygones n'ont aucun materiau")
+    polys = [(matmap[mat], corners) for mat, corners in polys]
     src_models = mapobj.models_of(name)
     assert len(src_models) == 1, "map a plusieurs modeles : non gere"
     key0, d0, tmpl = src_models[0]
@@ -248,10 +408,35 @@ def import_scene(folder: Path, name: str, dest: str, collision="auto", merge=Tru
     Kd = mapmod.map_key(dest)
     btx = btx0.Btx0(pk_lib.block(mapobj.NSBTX, mapmod.map_key(name)))
     tex_dims = {t.name: (t.w, t.h) for t in btx.textures}
-    png_dir = folder / "png"
-    write_scene_pngs(folder, sc, png_dir)
-    repl, renames = mapobj.import_textures(name, btx, src_models, png_dir, Kd, tex_dims)
-    mats, pieces, stats = build_pieces(polys, tmpl, M, tex_dims, merge)
+    # materiaux : map de base, autres maps du jeu (index), ou crees ; textures nouvelles ajoutees au fichier de textures
+    materials, report, src_map = resolve_materials(specs, tmpl, material_index.load())
+    base_tex = {t.name: i for i, t in enumerate(btx.textures)}
+    pal_of_tex = {m.texture: m.palette for m in tmpl.materials if m.texture and m.palette}
+    for mt in materials:
+        if mt.texture in base_tex:
+            mt.palette = pal_of_tex.get(mt.texture) or (btx.palette_for(base_tex[mt.texture]).name if btx.palettes else None)
+    additions = {}
+    for final, img in textures.items():
+        if final in base_tex:
+            continue
+        sp = next(sp for sp in specs.values() if sp["tex"] == final)
+        maps = [src_map[m] for m, spx in specs.items() if spx["tex"] == final and m in src_map]
+        maps += re.findall(r"mr\d\d[a-z]\d\d", sp["tex_base"] or "")
+        additions[final] = encode_new_texture(final, img, source_texture(sp["tex_base"], maps))
+    repl, renames = mapobj.import_textures(name, btx, src_models, png_dir, Kd, tex_dims, additions)
+    for tex, (fmt, w, h, _tr, _d, _p) in additions.items():
+        tex_dims[tex] = (w, h)
+    for mt in materials:
+        if mt.texture in additions:
+            fmt, w, h = additions[mt.texture][:3]
+            raw = bytearray(mt.raw)
+            struct.pack_into("<HH", raw, 32, w, h)
+            mt.raw, mt.width, mt.height = bytes(raw), w, h
+            mt.palette = renames[mt.texture][1] if mt.texture in renames else None
+    for origin, names in report.items():
+        print(f"  materiaux [{origin}] : {len(names)}" + (f" ({', '.join(names[:6])}{' ...' if len(names) > 6 else ''})"
+                                                         if origin.startswith("cree") or origin.startswith("jeu") else ""))
+    mats, pieces, stats = build_pieces(polys, tmpl, M, tex_dims, merge, materials)
     # modele : on garde l'en-tete, l'objet et les inverse-binds de l'original
     m = bmd0.Model(tmpl.name, dict(tmpl.header), mats, pieces, tmpl.objects, b"", tmpl.inv_binds)
     m.materials = [bmd0.Material(**{**mm.__dict__}) for mm in mats]

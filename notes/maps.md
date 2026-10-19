@@ -218,3 +218,51 @@ Workflow : Blender (MCP) -> `tools/blender_extract.py` (scene.json + tex/*.rgba)
 - Portes : `tools/map_doors.py <map>` les liste, `mapmod.py door <map> <rec> x y z` les déplace.
 - ROM de test : `python tools/make_test_rom_scene.py rom/export/ma_map_blender` -> rom/build/test_ma_map.nds (accès via la sortie de la vallée enneigee).
 - NON confirmé en jeu : orientation des murs, échelle x8, couleurs de sommets, textures traduites, minimap (map2d non régénérée).
+
+## Import de matériaux et textures de plusieurs maps (2026-10-16)
+
+`scene_import.py` accepte maintenant une scène qui mélange les matériaux de plusieurs maps :
+- suffixes Blender `.001`, `.005`… retirés (`norm_name`) ; deux matériaux ne sont fusionnés que si nom de base, image
+  (contenu identique) et réglage de face cachée sont identiques, sinon suffixe `_1`, `_2`… ;
+- l'enregistrement de matériau vient de la map de base, sinon d'une autre map du jeu (`tools/material_index.py` →
+  `rom/export/material_index.json`, choix par préfixe `mrAAxNN` du nom), sinon il est créé à partir du matériau le plus
+  fréquent de la map de base (13 matériaux `mr52b01t*`, absents de la ROM) ;
+- les images de la scène (Blender) sont converties au format DS (format de la texture d'origine si connu, sinon déduit :
+  palette 16/256, A5I3/A3I5, couleur directe) et AJOUTÉES au BTX0 (`btx0write.write_btx0(..., additions=...)`, palette
+  `<nom>_pl` alignée sur 16 octets) ;
+- `map2d.encode` accepte les minimaps 256×192 (complétées vers le bas) ; `fix_test_minimap --remove-caravan-crew`
+  ignore (avec message) les scripts ajoutés par un mod dont la structure diffère.
+Vérifié sur `rom/export/college_check` : 43 matériaux, 43 textures ajoutées (≈84 Ko), relecture de la ROM sans écart
+(couleurs ≤ 1/255 après décodage), 3 portes sur la map, caravane `mr99i03` intacte. NON testé en jeu.
+Base par défaut de `make_test_rom_scene.py` : `mr02b07` (pas `mr09i04`).
+## Sorties vers la carte globale
+
+Les sorties qui affichent « Où voulez-vous aller ? » avec **Carte**, **Caravane**
+et **Retour** ne sont pas des portes `0x4027`. Dans `mr_mbld`, elles sont
+formées de deux enregistrements consécutifs :
+
+- `0x4020` décrit le volume de déclenchement (position et dimensions) ;
+- `0x4021` contient l'action, avec les deux premiers champs `16, 431`.
+
+Cette signature est identique sur la rivière (`mr02b04`), la gare
+(`mr02b07`), la cour du collège (`mr07b01`) et Hokkaido. Le script
+`tools/add_map_travel_exit.py` clone ce couple depuis une map originale et
+l'ajoute proprement avant le marqueur de fin `0x4029`, en mettant à jour les
+tailles et le nombre d'enregistrements du SSD.
+
+La carte globale est gérée séparément par l'overlay ARM9 48. Il charge :
+
+- `gmapbase_01.dat` : noms des destinations de la carte du Japon ;
+- `gmapbase_02.dat` à `gmapbase_10.dat` : noms des zones de Tokyo, Nara,
+  Hokkaido, Kyoto, Ehime, Osaka, Fukuoka, Okinawa et Fuji ;
+- `MGMap_01.SPF_` à `MGMap_10.SPF_` : fonds et éléments graphiques ;
+- des ressources internes `madnpXX.pac` : comportement de chaque point ;
+- des tables `gmap_draw_info_XX.dat` : placement/affichage des points.
+
+Les identifiants sont organisés par groupes de 12. Tokyo occupe 13 à 21,
+Nara 25 à 33, Hokkaido 37 à 45, etc. Plusieurs noms **Dummy** existent déjà :
+ils constituent les meilleurs emplacements pour ajouter une zone sans agrandir
+les tableaux fixes du moteur. Il reste à décoder la destination contenue dans
+les ressources `madnpXX.pac` et les coordonnées de `gmap_draw_info` avant
+d'exposer l'ajout de destination dans le Studio.
+

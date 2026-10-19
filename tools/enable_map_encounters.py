@@ -8,6 +8,7 @@ import ndspy.rom
 
 sys.path.insert(0, str(Path(__file__).parent))
 from add_map_npc import command
+from ie2_text import encode_ie2_text
 from fix_test_minimap import EVE, EVET, records
 from separate_custom_map import raw_entries, write_entries, plain, packed
 
@@ -55,7 +56,7 @@ def build_area_texts(template, map_name="mr99i04", title="Nouvelle rue"):
             body = raw + bytes((-len(raw)) % 4)
             changed_minimap += 1
         elif rid == 13 and kind == 3:
-            raw = title.encode("ascii", errors="ignore") + b"\0"
+            raw = encode_ie2_text(title) + b"\0"
             body = raw + bytes((-len(raw)) % 4)
             changed_label += 1
         out.extend(struct.pack("<HHHH", rid, kind, 8 + len(body), number))

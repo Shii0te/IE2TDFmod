@@ -153,7 +153,12 @@ def main():
             if marker not in texts:
                 continue
             script = block(rom, EVE, script_key)
-            patched, ids = patch_caravan_crew(script, texts)
+            try:
+                patched, ids = patch_caravan_crew(script, texts)
+            except ValueError as exc:
+                # Script ajoute par un mod (ex. recrutement d'un joueur) : structure differente, on le laisse tel quel.
+                print(f"  script {script_key} ignore : {ascii(str(exc))}")
+                continue
             if ids:
                 replace(rom, EVE, script_key, patched)
                 crew_changes[script_key] = ids

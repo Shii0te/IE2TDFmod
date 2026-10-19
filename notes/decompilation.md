@@ -18,6 +18,7 @@ source et doit pouvoir etre regeneree depuis `tools/`.
 | Cartes, collisions, minimap | Import fonctionnel | `notes/maps.md` | `mapmod.py`, `scene_import.py`, `map2d.py` |
 | PNJ, dialogues, rencontres | Valides sur la carte personnalisee | `notes/maps.md` | `add_map_npc.py`, `enable_map_encounters.py` |
 | Ghidra | ARM9 et 98 overlays importes | `notes/ghidra.md`, `notes/code.md` | `tools/ghidra/` |
+| Mod Studio | Projet multi-maps transactionnel | `notes/mod_studio.md` | `mod_studio.py` |
 
 ## Niveaux de confiance
 
@@ -36,7 +37,5 @@ source et doit pouvoir etre regeneree depuis `tools/`.
 
 ## Problemes ouverts
 
-- Le menu de recrutement navigue correctement sur 14 pages, mais affiche encore
-  `/13` sur la page 14. Ce denominateur visuel est distinct du calcul de navigation.
 - Exporter les decompilations Ghidra nommees dans le depot.
 - Definir progressivement `GameState`, `CharacterRuntimeEntry` et les structures SSD.

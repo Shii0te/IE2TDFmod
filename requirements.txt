@@ -1,0 +1,4 @@
+numpy
+Pillow
+ndspy
+customtkinter>=6.0,<7

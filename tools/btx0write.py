@@ -75,11 +75,16 @@ def encode_image(img: Image.Image, fmt: int, transp0: bool):
     return bytes(out), palette
 
 
-def write_btx0(b, replacements=None, return_renames=False):
+def write_btx0(b, replacements=None, return_renames=False, additions=None):
     """Reecrit un Btx0 (btx0.Btx0) en remplacant le contenu de textures existantes.
     replacements : {nom_texture: (fmt, w, h, transp0, data, palette_bytes)}.
+    additions : meme format, textures NOUVELLES ajoutees a la fin (chacune recoit une palette `<nom>_pl`, renvoyee dans
+    `renames` sous la forme {nom: (None, nom_de_palette)}).
     Les textures non remplacees (y compris 4x4) et les palettes existantes sont recopiees telles quelles."""
     replacements = replacements or {}
+    additions = additions or {}
+    for nm in additions:
+        assert nm not in {t.name for t in b.textures}, f"texture deja presente : {nm}"
     d = b.d
     t0 = b.tex0
     td = t0 + struct.unpack_from("<H", d, t0 + 0x0E)[0]
@@ -110,6 +115,12 @@ def write_btx0(b, replacements=None, return_renames=False):
             ent[i][2] = 0x80000000 | (h << 11) | w
         texdata += data
         texdata += b"\0" * (-len(texdata) % 8)
+    for nm, (fmt, w, h, tr, data, _pal) in additions.items():
+        names.append(nm)
+        ent.append([len(texdata) // 8, ((w.bit_length() - 4) << 4) | ((h.bit_length() - 4) << 7) | (fmt << 10)
+                    | (0x2000 if tr else 0), 0x80000000 | (h << 11) | w])
+        texdata += data
+        texdata += b"\0" * (-len(texdata) % 8)
     comp_size = struct.unpack_from("<H", d, t0 + 0x1C)[0] * 8
     comp = bytes(d[b.comp_data:b.comp_data + comp_size])
     comp_info = bytes(d[b.comp_info:b.comp_info + comp_size // 2])
@@ -132,6 +143,17 @@ def write_btx0(b, replacements=None, return_renames=False):
                 renames[t.name] = (old, new)
             else:
                 pent[pnames.index(old)][0] = block
+    for nm, (fmt, w, h, tr, data, pal) in additions.items():
+        if not pal:
+            continue                                       # couleur directe : pas de palette
+        paldata += b"\0" * (-len(paldata) % 16)            # palettes ajoutees alignees sur 16 octets
+        new = nm + "_pl"
+        while new in pnames:
+            new += "x"
+        pnames.append(new)
+        pent.append([len(paldata) // 8, 0])
+        paldata += pal
+        renames[nm] = (None, new)
     paldata += b"\0" * (-len(paldata) % 8)
 
     tex_dict = pack_dict(names, [struct.pack("<HHI", *e) for e in ent], 8)

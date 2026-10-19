@@ -1,0 +1,705 @@
+{
+  "kind": "ie2-mod-studio-project",
+  "format": 1,
+  "settings": {
+    "output_rom": "rom/build/test_24_pnj_college_studio.nds",
+    "save_file": "saves/test_luca.sav"
+  },
+  "items": [
+    {
+      "kind": "map",
+      "title": "mr99i05 (College David Evans)",
+      "target_desc": "<-> mr02b04 (+2 porte(s)) • ⚽ Défis",
+      "dest_map": "mr99i05",
+      "dest_a": 2702,
+      "slot_label": "mr99i05 (A=2702) — College David Evans",
+      "map_title": "College David Evans",
+      "use_blend": true,
+      "blend_file": "C:/Users/User/Documents/ie2-modding/mapPersos/College.blend",
+      "blender_exe": "C:\\Program Files\\Blender Foundation\\Blender 5.2\\blender.exe",
+      "scene_dir": "rom/export/ma_map_blender",
+      "minimap_png": "C:/Users/User/Documents/ie2-modding/rom/export/map_CollegeDavidEvans.png",
+      "orig_x": 118,
+      "orig_y": 125,
+      "scale_x": 3.2135,
+      "scale_z": 3.2135,
+      "conn_label": "mr02b04 (Porte 8) — Rivière → mr02b03",
+      "entry_map": "mr02b04",
+      "entry_door": 8,
+      "return_xyz": [
+        16.5,
+        6.0,
+        -16.5
+      ],
+      "spawn_x": -22.5,
+      "spawn_y": 0.0,
+      "spawn_z": 2.0,
+      "door_x": -27.5,
+      "door_y": 2.8,
+      "door_z": 2.0,
+      "door_lx": 1.0,
+      "door_ly": 4.0,
+      "door_lz": 10.0,
+      "enable_encounters": true,
+      "minimap_mode": "doux",
+      "extra_doors": [
+        {
+          "dest": "mr02b03",
+          "x": -9.5,
+          "y": 4.8,
+          "z": -33.0,
+          "lx": 5.0,
+          "ly": 3.0,
+          "lz": 3.0,
+          "ax": -19.0,
+          "ay": 6.0,
+          "az": -15.5,
+          "bx": -9.5,
+          "by": 4.8,
+          "bz": -30.0,
+          "back_door": 8
+        },
+        {
+          "dest": "mr16i06",
+          "x": 15.4,
+          "y": 5.8,
+          "z": -27.0,
+          "lx": 2.0,
+          "ly": 100.0,
+          "lz": 2.0,
+          "ax": 0.0,
+          "ay": 0.0,
+          "az": 13.0,
+          "bx": 15.4,
+          "by": 5.8,
+          "bz": -24.0,
+          "back_door": 8
+        }
+      ]
+    },
+    {
+      "kind": "npc",
+      "title": "Test PNJ 01/24 (ID 1569)",
+      "create_new": false,
+      "npc_name": "Test 01",
+      "head_pid": 1569,
+      "outfit_row": null,
+      "target_desc": "mr99i05 (X=-1.0, Z=-7.0)",
+      "char_id": 1569,
+      "char_index": 0,
+      "char_name": "Test PNJ 01",
+      "target_map": "mr99i05",
+      "x": -1.0,
+      "y": 4.81,
+      "z": -7.0,
+      "direction": 180.0,
+      "use_dlg": true,
+      "dlg_text": "Test PNJ 01 sur 24",
+      "bubbles": [
+        {
+          "who": "npc",
+          "text": "Test PNJ 01 sur 24"
+        }
+      ],
+      "replace_all": true
+    },
+    {
+      "kind": "npc",
+      "title": "Test PNJ 02/24 (ID 1569)",
+      "create_new": false,
+      "npc_name": "Test 02",
+      "head_pid": 1569,
+      "outfit_row": null,
+      "target_desc": "mr99i05 (X=2.0, Z=-7.0)",
+      "char_id": 1569,
+      "char_index": 0,
+      "char_name": "Test PNJ 02",
+      "target_map": "mr99i05",
+      "x": 2.0,
+      "y": 4.81,
+      "z": -7.0,
+      "direction": 180.0,
+      "use_dlg": true,
+      "dlg_text": "Test PNJ 02 sur 24",
+      "bubbles": [
+        {
+          "who": "npc",
+          "text": "Test PNJ 02 sur 24"
+        }
+      ],
+      "replace_all": false
+    },
+    {
+      "kind": "npc",
+      "title": "Test PNJ 03/24 (ID 1569)",
+      "create_new": false,
+      "npc_name": "Test 03",
+      "head_pid": 1569,
+      "outfit_row": null,
+      "target_desc": "mr99i05 (X=5.0, Z=-7.0)",
+      "char_id": 1569,
+      "char_index": 0,
+      "char_name": "Test PNJ 03",
+      "target_map": "mr99i05",
+      "x": 5.0,
+      "y": 4.81,
+      "z": -7.0,
+      "direction": 180.0,
+      "use_dlg": true,
+      "dlg_text": "Test PNJ 03 sur 24",
+      "bubbles": [
+        {
+          "who": "npc",
+          "text": "Test PNJ 03 sur 24"
+        }
+      ],
+      "replace_all": false
+    },
+    {
+      "kind": "npc",
+      "title": "Test PNJ 04/24 (ID 1569)",
+      "create_new": false,
+      "npc_name": "Test 04",
+      "head_pid": 1569,
+      "outfit_row": null,
+      "target_desc": "mr99i05 (X=8.0, Z=-7.0)",
+      "char_id": 1569,
+      "char_index": 0,
+      "char_name": "Test PNJ 04",
+      "target_map": "mr99i05",
+      "x": 8.0,
+      "y": 4.81,
+      "z": -7.0,
+      "direction": 180.0,
+      "use_dlg": true,
+      "dlg_text": "Test PNJ 04 sur 24",
+      "bubbles": [
+        {
+          "who": "npc",
+          "text": "Test PNJ 04 sur 24"
+        }
+      ],
+      "replace_all": false
+    },
+    {
+      "kind": "npc",
+      "title": "Test PNJ 05/24 (ID 1569)",
+      "create_new": false,
+      "npc_name": "Test 05",
+      "head_pid": 1569,
+      "outfit_row": null,
+      "target_desc": "mr99i05 (X=11.0, Z=-7.0)",
+      "char_id": 1569,
+      "char_index": 0,
+      "char_name": "Test PNJ 05",
+      "target_map": "mr99i05",
+      "x": 11.0,
+      "y": 4.81,
+      "z": -7.0,
+      "direction": 180.0,
+      "use_dlg": true,
+      "dlg_text": "Test PNJ 05 sur 24",
+      "bubbles": [
+        {
+          "who": "npc",
+          "text": "Test PNJ 05 sur 24"
+        }
+      ],
+      "replace_all": false
+    },
+    {
+      "kind": "npc",
+      "title": "Test PNJ 06/24 (ID 1569)",
+      "create_new": false,
+      "npc_name": "Test 06",
+      "head_pid": 1569,
+      "outfit_row": null,
+      "target_desc": "mr99i05 (X=14.0, Z=-7.0)",
+      "char_id": 1569,
+      "char_index": 0,
+      "char_name": "Test PNJ 06",
+      "target_map": "mr99i05",
+      "x": 14.0,
+      "y": 4.81,
+      "z": -7.0,
+      "direction": 180.0,
+      "use_dlg": true,
+      "dlg_text": "Test PNJ 06 sur 24",
+      "bubbles": [
+        {
+          "who": "npc",
+          "text": "Test PNJ 06 sur 24"
+        }
+      ],
+      "replace_all": false
+    },
+    {
+      "kind": "npc",
+      "title": "Test PNJ 07/24 (ID 1569)",
+      "create_new": false,
+      "npc_name": "Test 07",
+      "head_pid": 1569,
+      "outfit_row": null,
+      "target_desc": "mr99i05 (X=-1.0, Z=-1.0)",
+      "char_id": 1569,
+      "char_index": 0,
+      "char_name": "Test PNJ 07",
+      "target_map": "mr99i05",
+      "x": -1.0,
+      "y": 4.81,
+      "z": -1.0,
+      "direction": 180.0,
+      "use_dlg": true,
+      "dlg_text": "Test PNJ 07 sur 24",
+      "bubbles": [
+        {
+          "who": "npc",
+          "text": "Test PNJ 07 sur 24"
+        }
+      ],
+      "replace_all": false
+    },
+    {
+      "kind": "npc",
+      "title": "Test PNJ 08/24 (ID 1569)",
+      "create_new": false,
+      "npc_name": "Test 08",
+      "head_pid": 1569,
+      "outfit_row": null,
+      "target_desc": "mr99i05 (X=2.0, Z=-1.0)",
+      "char_id": 1569,
+      "char_index": 0,
+      "char_name": "Test PNJ 08",
+      "target_map": "mr99i05",
+      "x": 2.0,
+      "y": 4.81,
+      "z": -1.0,
+      "direction": 180.0,
+      "use_dlg": true,
+      "dlg_text": "Test PNJ 08 sur 24",
+      "bubbles": [
+        {
+          "who": "npc",
+          "text": "Test PNJ 08 sur 24"
+        }
+      ],
+      "replace_all": false
+    },
+    {
+      "kind": "npc",
+      "title": "Test PNJ 09/24 (ID 1569)",
+      "create_new": false,
+      "npc_name": "Test 09",
+      "head_pid": 1569,
+      "outfit_row": null,
+      "target_desc": "mr99i05 (X=5.0, Z=-1.0)",
+      "char_id": 1569,
+      "char_index": 0,
+      "char_name": "Test PNJ 09",
+      "target_map": "mr99i05",
+      "x": 5.0,
+      "y": 4.81,
+      "z": -1.0,
+      "direction": 180.0,
+      "use_dlg": true,
+      "dlg_text": "Test PNJ 09 sur 24",
+      "bubbles": [
+        {
+          "who": "npc",
+          "text": "Test PNJ 09 sur 24"
+        }
+      ],
+      "replace_all": false
+    },
+    {
+      "kind": "npc",
+      "title": "Test PNJ 10/24 (ID 1569)",
+      "create_new": false,
+      "npc_name": "Test 10",
+      "head_pid": 1569,
+      "outfit_row": null,
+      "target_desc": "mr99i05 (X=8.0, Z=-1.0)",
+      "char_id": 1569,
+      "char_index": 0,
+      "char_name": "Test PNJ 10",
+      "target_map": "mr99i05",
+      "x": 8.0,
+      "y": 4.81,
+      "z": -1.0,
+      "direction": 180.0,
+      "use_dlg": true,
+      "dlg_text": "Test PNJ 10 sur 24",
+      "bubbles": [
+        {
+          "who": "npc",
+          "text": "Test PNJ 10 sur 24"
+        }
+      ],
+      "replace_all": false
+    },
+    {
+      "kind": "npc",
+      "title": "Test PNJ 11/24 (ID 1569)",
+      "create_new": false,
+      "npc_name": "Test 11",
+      "head_pid": 1569,
+      "outfit_row": null,
+      "target_desc": "mr99i05 (X=11.0, Z=-1.0)",
+      "char_id": 1569,
+      "char_index": 0,
+      "char_name": "Test PNJ 11",
+      "target_map": "mr99i05",
+      "x": 11.0,
+      "y": 4.81,
+      "z": -1.0,
+      "direction": 180.0,
+      "use_dlg": true,
+      "dlg_text": "Test PNJ 11 sur 24",
+      "bubbles": [
+        {
+          "who": "npc",
+          "text": "Test PNJ 11 sur 24"
+        }
+      ],
+      "replace_all": false
+    },
+    {
+      "kind": "npc",
+      "title": "Test PNJ 12/24 (ID 1569)",
+      "create_new": false,
+      "npc_name": "Test 12",
+      "head_pid": 1569,
+      "outfit_row": null,
+      "target_desc": "mr99i05 (X=14.0, Z=-1.0)",
+      "char_id": 1569,
+      "char_index": 0,
+      "char_name": "Test PNJ 12",
+      "target_map": "mr99i05",
+      "x": 14.0,
+      "y": 4.81,
+      "z": -1.0,
+      "direction": 180.0,
+      "use_dlg": true,
+      "dlg_text": "Test PNJ 12 sur 24",
+      "bubbles": [
+        {
+          "who": "npc",
+          "text": "Test PNJ 12 sur 24"
+        }
+      ],
+      "replace_all": false
+    },
+    {
+      "kind": "npc",
+      "title": "Test PNJ 13/24 (ID 1569)",
+      "create_new": false,
+      "npc_name": "Test 13",
+      "head_pid": 1569,
+      "outfit_row": null,
+      "target_desc": "mr99i05 (X=-1.0, Z=5.0)",
+      "char_id": 1569,
+      "char_index": 0,
+      "char_name": "Test PNJ 13",
+      "target_map": "mr99i05",
+      "x": -1.0,
+      "y": 4.81,
+      "z": 5.0,
+      "direction": 180.0,
+      "use_dlg": true,
+      "dlg_text": "Test PNJ 13 sur 24",
+      "bubbles": [
+        {
+          "who": "npc",
+          "text": "Test PNJ 13 sur 24"
+        }
+      ],
+      "replace_all": false
+    },
+    {
+      "kind": "npc",
+      "title": "Test PNJ 14/24 (ID 1569)",
+      "create_new": false,
+      "npc_name": "Test 14",
+      "head_pid": 1569,
+      "outfit_row": null,
+      "target_desc": "mr99i05 (X=2.0, Z=5.0)",
+      "char_id": 1569,
+      "char_index": 0,
+      "char_name": "Test PNJ 14",
+      "target_map": "mr99i05",
+      "x": 2.0,
+      "y": 4.81,
+      "z": 5.0,
+      "direction": 180.0,
+      "use_dlg": true,
+      "dlg_text": "Test PNJ 14 sur 24",
+      "bubbles": [
+        {
+          "who": "npc",
+          "text": "Test PNJ 14 sur 24"
+        }
+      ],
+      "replace_all": false
+    },
+    {
+      "kind": "npc",
+      "title": "Test PNJ 15/24 (ID 1569)",
+      "create_new": false,
+      "npc_name": "Test 15",
+      "head_pid": 1569,
+      "outfit_row": null,
+      "target_desc": "mr99i05 (X=5.0, Z=5.0)",
+      "char_id": 1569,
+      "char_index": 0,
+      "char_name": "Test PNJ 15",
+      "target_map": "mr99i05",
+      "x": 5.0,
+      "y": 4.81,
+      "z": 5.0,
+      "direction": 180.0,
+      "use_dlg": true,
+      "dlg_text": "Test PNJ 15 sur 24",
+      "bubbles": [
+        {
+          "who": "npc",
+          "text": "Test PNJ 15 sur 24"
+        }
+      ],
+      "replace_all": false
+    },
+    {
+      "kind": "npc",
+      "title": "Test PNJ 16/24 (ID 1569)",
+      "create_new": false,
+      "npc_name": "Test 16",
+      "head_pid": 1569,
+      "outfit_row": null,
+      "target_desc": "mr99i05 (X=8.0, Z=5.0)",
+      "char_id": 1569,
+      "char_index": 0,
+      "char_name": "Test PNJ 16",
+      "target_map": "mr99i05",
+      "x": 8.0,
+      "y": 4.81,
+      "z": 5.0,
+      "direction": 180.0,
+      "use_dlg": true,
+      "dlg_text": "Test PNJ 16 sur 24",
+      "bubbles": [
+        {
+          "who": "npc",
+          "text": "Test PNJ 16 sur 24"
+        }
+      ],
+      "replace_all": false
+    },
+    {
+      "kind": "npc",
+      "title": "Test PNJ 17/24 (ID 1569)",
+      "create_new": false,
+      "npc_name": "Test 17",
+      "head_pid": 1569,
+      "outfit_row": null,
+      "target_desc": "mr99i05 (X=11.0, Z=5.0)",
+      "char_id": 1569,
+      "char_index": 0,
+      "char_name": "Test PNJ 17",
+      "target_map": "mr99i05",
+      "x": 11.0,
+      "y": 4.81,
+      "z": 5.0,
+      "direction": 180.0,
+      "use_dlg": true,
+      "dlg_text": "Test PNJ 17 sur 24",
+      "bubbles": [
+        {
+          "who": "npc",
+          "text": "Test PNJ 17 sur 24"
+        }
+      ],
+      "replace_all": false
+    },
+    {
+      "kind": "npc",
+      "title": "Test PNJ 18/24 (ID 1569)",
+      "create_new": false,
+      "npc_name": "Test 18",
+      "head_pid": 1569,
+      "outfit_row": null,
+      "target_desc": "mr99i05 (X=14.0, Z=5.0)",
+      "char_id": 1569,
+      "char_index": 0,
+      "char_name": "Test PNJ 18",
+      "target_map": "mr99i05",
+      "x": 14.0,
+      "y": 4.81,
+      "z": 5.0,
+      "direction": 180.0,
+      "use_dlg": true,
+      "dlg_text": "Test PNJ 18 sur 24",
+      "bubbles": [
+        {
+          "who": "npc",
+          "text": "Test PNJ 18 sur 24"
+        }
+      ],
+      "replace_all": false
+    },
+    {
+      "kind": "npc",
+      "title": "Test PNJ 19/24 (ID 1569)",
+      "create_new": false,
+      "npc_name": "Test 19",
+      "head_pid": 1569,
+      "outfit_row": null,
+      "target_desc": "mr99i05 (X=-1.0, Z=11.0)",
+      "char_id": 1569,
+      "char_index": 0,
+      "char_name": "Test PNJ 19",
+      "target_map": "mr99i05",
+      "x": -1.0,
+      "y": 4.81,
+      "z": 11.0,
+      "direction": 180.0,
+      "use_dlg": true,
+      "dlg_text": "Test PNJ 19 sur 24",
+      "bubbles": [
+        {
+          "who": "npc",
+          "text": "Test PNJ 19 sur 24"
+        }
+      ],
+      "replace_all": false
+    },
+    {
+      "kind": "npc",
+      "title": "Test PNJ 20/24 (ID 1569)",
+      "create_new": false,
+      "npc_name": "Test 20",
+      "head_pid": 1569,
+      "outfit_row": null,
+      "target_desc": "mr99i05 (X=2.0, Z=11.0)",
+      "char_id": 1569,
+      "char_index": 0,
+      "char_name": "Test PNJ 20",
+      "target_map": "mr99i05",
+      "x": 2.0,
+      "y": 4.81,
+      "z": 11.0,
+      "direction": 180.0,
+      "use_dlg": true,
+      "dlg_text": "Test PNJ 20 sur 24",
+      "bubbles": [
+        {
+          "who": "npc",
+          "text": "Test PNJ 20 sur 24"
+        }
+      ],
+      "replace_all": false
+    },
+    {
+      "kind": "npc",
+      "title": "Test PNJ 21/24 (ID 1569)",
+      "create_new": false,
+      "npc_name": "Test 21",
+      "head_pid": 1569,
+      "outfit_row": null,
+      "target_desc": "mr99i05 (X=5.0, Z=11.0)",
+      "char_id": 1569,
+      "char_index": 0,
+      "char_name": "Test PNJ 21",
+      "target_map": "mr99i05",
+      "x": 5.0,
+      "y": 4.81,
+      "z": 11.0,
+      "direction": 180.0,
+      "use_dlg": true,
+      "dlg_text": "Test PNJ 21 sur 24",
+      "bubbles": [
+        {
+          "who": "npc",
+          "text": "Test PNJ 21 sur 24"
+        }
+      ],
+      "replace_all": false
+    },
+    {
+      "kind": "npc",
+      "title": "Test PNJ 22/24 (ID 1569)",
+      "create_new": false,
+      "npc_name": "Test 22",
+      "head_pid": 1569,
+      "outfit_row": null,
+      "target_desc": "mr99i05 (X=8.0, Z=11.0)",
+      "char_id": 1569,
+      "char_index": 0,
+      "char_name": "Test PNJ 22",
+      "target_map": "mr99i05",
+      "x": 8.0,
+      "y": 4.81,
+      "z": 11.0,
+      "direction": 180.0,
+      "use_dlg": true,
+      "dlg_text": "Test PNJ 22 sur 24",
+      "bubbles": [
+        {
+          "who": "npc",
+          "text": "Test PNJ 22 sur 24"
+        }
+      ],
+      "replace_all": false
+    },
+    {
+      "kind": "npc",
+      "title": "Test PNJ 23/24 (ID 1569)",
+      "create_new": false,
+      "npc_name": "Test 23",
+      "head_pid": 1569,
+      "outfit_row": null,
+      "target_desc": "mr99i05 (X=11.0, Z=11.0)",
+      "char_id": 1569,
+      "char_index": 0,
+      "char_name": "Test PNJ 23",
+      "target_map": "mr99i05",
+      "x": 11.0,
+      "y": 4.81,
+      "z": 11.0,
+      "direction": 180.0,
+      "use_dlg": true,
+      "dlg_text": "Test PNJ 23 sur 24",
+      "bubbles": [
+        {
+          "who": "npc",
+          "text": "Test PNJ 23 sur 24"
+        }
+      ],
+      "replace_all": false
+    },
+    {
+      "kind": "npc",
+      "title": "Test PNJ 24/24 (ID 1569)",
+      "create_new": false,
+      "npc_name": "Test 24",
+      "head_pid": 1569,
+      "outfit_row": null,
+      "target_desc": "mr99i05 (X=14.0, Z=11.0)",
+      "char_id": 1569,
+      "char_index": 0,
+      "char_name": "Test PNJ 24",
+      "target_map": "mr99i05",
+      "x": 14.0,
+      "y": 4.81,
+      "z": 11.0,
+      "direction": 180.0,
+      "use_dlg": true,
+      "dlg_text": "Test PNJ 24 sur 24",
+      "bubbles": [
+        {
+          "who": "npc",
+          "text": "Test PNJ 24 sur 24"
+        }
+      ],
+      "replace_all": false
+    }
+  ]
+}

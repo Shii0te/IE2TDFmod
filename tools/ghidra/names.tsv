@@ -13,3 +13,5 @@ overlay_d_00::02102e78	Map_LoadResources	charge la map courante (mbld, puis init
 02035aa0	CharacterRecord_AllocateForUnitIndex	alloue et initialise une fiche runtime pour un index de personnage
 0206ea80	Save_SerializeRoster	compacte les joueurs possedes dans la sauvegarde ; 100 fiches a l'origine
 0206ec88	Save_DeserializeRoster	relit les fiches de joueurs depuis la sauvegarde ; 100 fiches a l'origine
+overlay_d_50::0216a604	AddMember_CreateStaticUi	cree les elements fixes, dont les deux chiffres du total de pages
+overlay_d_50::0216aacc	AddMember_UpdateCurrentPageNumber	dessine page_courante + 1 en decimal

@@ -54,10 +54,23 @@ def decode(d: bytes) -> Image.Image:
 def encode(img: Image.Image, template: bytes) -> bytes:
     """Image 256x256 -> minimap : 15 couleurs opaques + index transparent, miroirs dedupliques."""
     img = img.convert("RGB")
-    assert img.size == (256, 256), "l'image doit faire 256x256"
+    if img.size == (256, 192):                  # format du Mod Studio : complete vers le bas en repetant la derniere ligne
+        full = Image.new("RGB", (256, 256))
+        full.paste(img, (0, 0))
+        full.paste(img.crop((0, 191, 256, 192)).resize((256, 64)), (0, 192))
+        img = full
+    assert img.size == (256, 256), "l'image doit faire 256x256 (ou 256x192, completee automatiquement)"
     # L'index 0 d'un fond DS 4bpp est transparent, meme si sa couleur est blanche.
     # Il ne doit jamais servir a un pixel opaque (ex. les bandes de la route).
-    q = img.quantize(colors=15, method=Image.Quantize.MEDIANCUT, dither=Image.Dither.NONE)
+    exact = img.getcolors(maxcolors=15)
+    if exact:                                  # deja compatible DS (ex. issue de tools/minimap_ds.py) : aucune reduction
+        order = [c for _, c in sorted(exact, key=lambda t: -t[0])]
+        q = Image.new("P", img.size)
+        q.putpalette([v for c in order for v in c] + [0] * (768 - 3 * len(order)))
+        lut = {c: i for i, c in enumerate(order)}
+        q.putdata([lut[p] for p in img.getdata()])
+    else:
+        q = img.quantize(colors=15, method=Image.Quantize.MEDIANCUT, dither=Image.Dither.NONE)
     pal = [0, 0, 0] + q.getpalette()[:45]
     pal += [0] * (48 - len(pal))
     colors = [to_bgr555(tuple(pal[3 * i:3 * i + 3])) for i in range(16)]
