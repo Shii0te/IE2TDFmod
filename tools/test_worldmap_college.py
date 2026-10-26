@@ -1,6 +1,7 @@
 """Contrôles structurels et exécution des hooks ARM du prototype Tokyo."""
 import struct
 import unittest
+import os
 from pathlib import Path
 
 import ndspy.rom
@@ -106,7 +107,8 @@ class WorldmapTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.old=ndspy.rom.NintendoDSRom.fromFile(str(ROOT/'rom/build/test_sortie_carte_college.nds'))
-        cls.new=ndspy.rom.NintendoDSRom.fromFile(str(ROOT/'rom/build/test_carte_college.nds'))
+        cls.test_rom=Path(os.environ.get('IE2_WORLDMAP_TEST_ROM',str(ROOT/'rom/build/test_carte_college_style.nds')))
+        cls.new=ndspy.rom.NintendoDSRom.fromFile(str(cls.test_rom))
         cls.code=bytes(cls.new.loadArm9Overlays()[48].data)
         cls.save=(ROOT/'saves/test_luca.sav').read_bytes()
 
@@ -206,7 +208,87 @@ class WorldmapTests(unittest.TestCase):
                 typ=(U32(actual,8+index//8*4)>>(index%8*4))&15
                 value=U32(actual,start+4*index)
                 if typ==4 and value>=339: struct.pack_into('<I',actual,start+4*index,value-10)
+            if op in (0x6001,0x6002):
+                target=U32(actual,start+4)
+                if target>=339: struct.pack_into('<I',actual,start+4,target-10)
             self.assertEqual(actual,old[off:off+size],rid)
+
+    def test_script_blocks_are_reciprocal_and_well_nested(self):
+        for rom in [self.old,self.new]:
+            script=plain(raw_entries(rom,EVE)[25010100])
+            rows={rid:(off,size,op) for rid,off,size,op in records(script)}
+            stack=[]
+            for rid,(off,size,op) in rows.items():
+                if op not in [0x6001,0x6002]:
+                    continue
+                start=off+fields_offset(script[off:off+size])
+                level,target=struct.unpack_from('<2I',script,start)
+                self.assertIn(target,rows)
+                target_offset,target_size,target_op=rows[target]
+                self.assertEqual(target_op,0x6002 if op==0x6001 else 0x6001,
+                                 f'bloc {rid} pointe sur une mauvaise commande')
+                other_start=target_offset+fields_offset(script[target_offset:target_offset+target_size])
+                other_level,reciprocal=struct.unpack_from('<2I',script,other_start)
+                self.assertEqual((other_level,reciprocal),(level,rid),
+                                 f'bloc {rid} : lien de retour incorrect depuis {target}')
+                if op==0x6001:
+                    self.assertGreater(target,rid)
+                    stack.append((rid,target))
+                else:
+                    self.assertTrue(stack)
+                    self.assertEqual(stack.pop(),(target,rid))
+            self.assertEqual(stack,[])
+
+    def test_native_string_loader_binds_college_map_name(self):
+        # ARM9 02036314..020363B4 : parcours conjoint, uniquement vers l'avant,
+        # des commandes et des entrées EVET. Une entrée désordonnée n'est pas
+        # recherchée à nouveau après le passage de sa commande.
+        for rom in [self.old,self.new]:
+            script=plain(raw_entries(rom,EVE)[25010100])
+            texts=plain(raw_entries(rom,EVET)[25010100])
+            offset=4
+            entries=[]
+            while offset<len(texts):
+                rid,argument,size,number=struct.unpack_from('<4H',texts,offset)
+                entries.append((rid,argument,texts[offset+8:offset+size]))
+                offset+=size
+            cursor=0
+            bindings={}
+            for rid,off,size,op in records(script):
+                while cursor<len(entries) and entries[cursor][0]==rid:
+                    _,argument,value=entries[cursor]
+                    self.assertGreaterEqual(argument,1)
+                    self.assertLessEqual(argument,script[off+6])
+                    bindings[(rid,argument-1)]=value.split(b'\0')[0]
+                    cursor+=1
+                start=off+fields_offset(script[off:off+size])
+                for index in range(script[off+6]):
+                    typ=(U32(script,off+8+index//8*4)>>(index%8*4))&15
+                    if typ==3:
+                        self.assertIn((rid,index),bindings,
+                                      f'le chargeur natif ne lie pas la chaîne de la commande {rid}')
+            self.assertEqual(cursor,len(entries))
+            if rom is self.new:
+                self.assertEqual(bindings[(330,0)],b'mr99i05')
+
+    def test_college_target_has_all_map_resources(self):
+        from separate_custom_map import MAP_ARCHIVES,keys_for
+        name='mr99i05'
+        index=self.new.getFileByName('data_iz/logic/mapidx.dat')
+        matches=[struct.unpack_from('<HH',index,offset+8)
+                 for offset in range(0,len(index),12)
+                 if bytes(index[offset:offset+8]).split(b'\0')[0]==name.encode('ascii')]
+        self.assertEqual(len(matches),1)
+        area,_=matches[0]
+        for kind in ['nsbmd','nsbtx','bcd','mbld','mdjd','map2d']:
+            entries=raw_entries(self.new,MAP_ARCHIVES[kind])
+            keys=keys_for(kind,name,entries)
+            self.assertTrue(keys,f'ressource {kind} absente pour {name}')
+            if kind!='mbld':
+                old_entries=raw_entries(self.old,MAP_ARCHIVES[kind])
+                for key in keys:
+                    self.assertEqual(entries[key],old_entries[key])
+        self.assertIn(25040000+area,raw_entries(self.new,EVE))
 
     def test_only_intended_files_changed(self):
         changed={i for i,(a,b) in enumerate(zip(self.old.files,self.new.files)) if a!=b}
@@ -218,7 +300,7 @@ class WorldmapTests(unittest.TestCase):
         self.assertTrue({48,499}<=changed)
         self.assertEqual(self.old.arm9,self.new.arm9)
         self.assertEqual(self.old.arm7,self.new.arm7)
-        self.assertEqual(self.save,(ROOT/'rom/build/test_carte_college.sav').read_bytes())
+        self.assertEqual(self.save,self.test_rom.with_suffix('.sav').read_bytes())
 
     def test_archives_preserve_all_other_maps_and_events(self):
         import mapmod

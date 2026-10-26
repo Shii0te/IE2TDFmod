@@ -1,0 +1,127 @@
+{
+  "kind": "ie2-mod-studio-project",
+  "format": 1,
+  "settings": {
+    "output_rom": "rom/build/mod_complet.nds",
+    "base_rom": "C:/Users/User/Documents/ie2-modding/Inazuma Eleven 2 - Tempete de Feu (France).nds",
+    "save_file": "saves/test_luca.sav",
+    "ui_mode": "simple"
+  },
+  "items": [
+    {
+      "kind": "player",
+      "title": "Harper Evans (Harper)",
+      "target_desc": "Tokyo",
+      "full_name": "Harper Evans",
+      "short_name": "Harper",
+      "desc": "Un milieu offensif mysterieux\nvenu du Nord.",
+      "elem": 4,
+      "elem_str": "4 - Terre",
+      "pos_str": "FW - Attaquant (0x80)",
+      "pos_byte": 128,
+      "gender": 1,
+      "age": 12,
+      "school": 1,
+      "app_idx": 1896,
+      "custom_head_blend": "C:/Users/User/Documents/ie2-modding/JoueursPersos/Personnage_3D/Personnage_B.blend",
+      "custom_sprite": "C:/Users/User/Documents/ie2-modding/JoueursPersos/HarperEvans/tete_2d_Harper_72_images.png",
+      "native_challenge_team": true,
+      "loc_str": "📍 Tokyo — devant la gare. (modèle : Lugubre, ID 43)",
+      "scene_id": 43,
+      "pe": [
+        65,
+        239,
+        1
+      ],
+      "pt": [
+        63,
+        181,
+        1
+      ],
+      "stats": {
+        "Frappe": [
+          22,
+          109,
+          1
+        ],
+        "Puissance": [
+          21,
+          102,
+          1
+        ],
+        "Defense": [
+          10,
+          45,
+          4
+        ],
+        "Precision": [
+          17,
+          83,
+          1
+        ],
+        "Vitesse": [
+          21,
+          102,
+          1
+        ],
+        "Hargne": [
+          17,
+          81,
+          1
+        ],
+        "Endurance": [
+          11,
+          61,
+          2
+        ]
+      },
+      "stat_generator": {
+        "role": "FW - Attaquant",
+        "level": "Exceptionnel",
+        "assets": [
+          "Frappe",
+          "Dribble",
+          "Vitesse",
+          "Puissance"
+        ]
+      },
+      "moves": [
+        [
+          143,
+          1,
+          "143 - Tornade de feu [Tir Feu]"
+        ],
+        [
+          262,
+          9,
+          "262 - Tempête de feu [Tir Feu]"
+        ],
+        [
+          207,
+          13,
+          "207 - Eclair pulvérisant [Tir Vent]"
+        ],
+        [
+          296,
+          20,
+          "296 - Choc de la vouivre [Tir Bois]"
+        ]
+      ],
+      "texts": {
+        "4": "Salut, les gars! Vous jouez au foot \nau collège Raimon, non?",
+        "5": "Vous rejoindre? Je ne sais pas trop, \nle foot ne m'amuse plus autant...\nAffrontons-nous d'abord pour voir.",
+        "6": "Parfait! Jouons au foot.\nPeut-être que je prendrais du plaisir\nen jouant contre vous...",
+        "7": "Ah d'accord... Vous aussi, le foot\nne vous intéresse plus autant qu'avant...",
+        "8": "Vous revoilà? \nVous voulez bien m'affronter au final?",
+        "9": "Très bien. \nMontrez-moi ce que vous \nsavez faire avec un ballon!",
+        "10": "Les gars, ça fait si longtemps que\nje n'ai pas autant aimé un match!\nJouons ensemble!",
+        "11": "C'est bien ce que je me disais,\nje m'ennuie dans ce sport..."
+      },
+      "use_custom_map": false,
+      "custom_map": null,
+      "rx": -3.5,
+      "rz": 10.0,
+      "rhint": "dans la nouvelle rue près du Pic du Nord."
+    }
+  ]
+}

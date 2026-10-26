@@ -1,0 +1,166 @@
+{
+  "format": 1,
+  "source_rom": "C:\\Users\\User\\Documents\\ie2-modding\\rom\\original\\jeu.nds",
+  "source_sha256": "eac6593227e02a78e69a0954a3fa1b22c8e7bac400891e4eac8341faf78e8968",
+  "character_id": 1,
+  "name": "Mark Evans",
+  "face_id": 1,
+  "sprite_shape": 1,
+  "head_palette": 1,
+  "wear_row": 403,
+  "assets": [
+    {
+      "bank": "data_iz/model/char/pbf",
+      "key": 100,
+      "file": "pbf_100.nsbmd",
+      "models": [
+        {
+          "name": "pbf00000100",
+          "counts": [
+            26,
+            14,
+            14,
+            0
+          ],
+          "nodes": [
+            "pbf00000100"
+          ],
+          "materials": [
+            {
+              "name": "face00_0001_",
+              "texture": "face00",
+              "palette": "face00_pl"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "bank": "data_iz/model/char/psf",
+      "key": 100,
+      "file": "psf_100.nsbmd",
+      "models": [
+        {
+          "name": "psf00000100",
+          "counts": [
+            76,
+            40,
+            38,
+            2
+          ],
+          "nodes": [
+            "psf00000100"
+          ],
+          "materials": [
+            {
+              "name": "face00_0001_",
+              "texture": "face00",
+              "palette": "face00_pl"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "bank": "data_iz/model/char/pbh",
+      "key": 100,
+      "file": "pbh_100.nsbmd",
+      "models": [
+        {
+          "name": "pbh00000100",
+          "counts": [
+            75,
+            43,
+            43,
+            0
+          ],
+          "nodes": [
+            "root",
+            "pbh00000100",
+            "waist",
+            "chest",
+            "arm1L",
+            "arm2L",
+            "arm3L",
+            "arm1R",
+            "arm2R",
+            "arm3R",
+            "head",
+            "hailL",
+            "hairR",
+            "hair_buck",
+            "mant1",
+            "mant2",
+            "leg1L",
+            "leg2L",
+            "leg3L",
+            "leg1R",
+            "leg2R",
+            "leg3R"
+          ],
+          "materials": [
+            {
+              "name": "head00_0001_",
+              "texture": "head00",
+              "palette": "head00_pl"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "bank": "data_iz/model/char/psh",
+      "key": 100,
+      "file": "psh_100.nsbmd",
+      "models": [
+        {
+          "name": "psh00000100",
+          "counts": [
+            152,
+            90,
+            90,
+            0
+          ],
+          "nodes": [
+            "root",
+            "psh00000100",
+            "waist",
+            "chest",
+            "arm1L",
+            "arm2L",
+            "arm3L",
+            "arm1R",
+            "arm2R",
+            "arm3R",
+            "head",
+            "hailL",
+            "hairR",
+            "hair_buck",
+            "mant1",
+            "mant2",
+            "leg1L",
+            "leg2L",
+            "leg3L",
+            "leg1R",
+            "leg2R",
+            "leg3R"
+          ],
+          "materials": [
+            {
+              "name": "head00_0001_",
+              "texture": "head00",
+              "palette": "head00_pl"
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "unresolved": [
+    "Correspondance exacte corps et chaussures 3D avec la tenue et le gabarit",
+    "Sélection des animations pour ce personnage",
+    "Import Blender articulé et réinjection non implémentés"
+  ],
+  "body_sprite_key": 9200,
+  "wear_record": "015ceb035c00eb035c5c0101"
+}

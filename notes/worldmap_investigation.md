@@ -154,3 +154,98 @@ le quartier résidentiel. L'autre sortie de voyage du collège reste inchangée.
 Validation encore requise : chargement de la save, sortie résidentielle vers
 Tokyo, sélection College au stylet et à la croix, arrivée dans College,
 sortie nord, autres villes, hôpital, caravane et sauvegarde/rechargement.
+
+## Retour en jeu : point visible, écran noir à la sélection
+
+L'utilisateur confirme l'affichage de College sur Tokyo, mais constate un
+écran noir après validation. Le placement du libellé recouvre partiellement Tour.
+
+Une erreur de réindexation du routeur a été identifiée : les commandes 0x6001
+et 0x6002 contiennent en argument 1 un numéro de commande structurel, bien
+qu'il soit encodé en type **1** (entier), et non en type 4. Le prototype ne
+réindexait que les références de type 4.
+
+Exemples dans la ROM défectueuse : le bloc racine 2 pointait toujours vers
+351 (devenu une autre fin de bloc), et le nouveau bloc 332 pointait encore
+vers l'ancien 82 au lieu de 337. Cela casse les blocs et boucles du script.
+Le nouveau test vérifie l'opcode de chaque cible, la réciprocité des liens,
+leur niveau et leur imbrication. Il passe sur le routeur original, échoue sur
+le prototype publié, puis passe après correction.
+
+Correction : réindexer également l'argument structurel de 0x6001/0x6002,
+dans les commandes originales comme dans celles dupliquées pour College.
+**10 contrôles passent** dans `test_worldmap_college.py`.
+
+ROM : `rom/build/test_carte_college_corrige.nds`, avec copie `.sav` de
+`saves/test_luca.sav`. Par rapport au prototype en panne, seul `eve.pkb`
+change ; l'overlay, les graphismes et toutes les autres ressources sont
+identiques. Le déplacement du libellé sera traité séparément pour isoler
+la correction du trajet. Le chargement en jeu reste à confirmer.
+
+Commande :
+`python tools/build_worldmap_college.py --output rom/build/test_carte_college_corrige.nds`
+
+Pour tester cette sortie, définir `IE2_WORLDMAP_TEST_ROM` avec ce chemin avant
+d'exécuter `python tools/test_worldmap_college.py`.
+
+## Retour suivant : personnage visible, décor et minimap noirs
+
+Le second retour en jeu montre le personnage et l'interface sur fond noir.
+L'analyse du chargeur SSD natif à **0x02036314..0x020363B4** révèle une autre
+contrainte de format : commandes EVE et chaînes EVET sont parcourues ensemble,
+strictement vers l'avant. Une chaîne ajoutée à la fin d'EVET pour une commande
+insérée plus tôt n'est jamais liée à cette commande.
+
+L'entrée du nom `mr99i05`, associée à la commande 330, était placée après
+l'entrée de la commande 360. Le chargeur passait donc la commande 330 sans
+remplacer son argument brut par un pointeur vers le nom de map. Cela fournit
+une explication concrète au chargement d'une zone sans décor.
+
+La seconde valeur u16 d'une entrée EVET est le numéro d'argument **à partir
+de 1**, et non une catégorie de texte : le chargeur écrit le pointeur à
+commande + 8 + argument*4. Le quatrième u16 n'est pas utilisé dans cette
+boucle ; l'entrée ajoutée reprend maintenant la valeur 0 du modèle original.
+
+Correction : trier les entrées EVET par commande puis numéro d'argument avant
+reconstruction. Un test reproduit le parcours natif : il passe sur la source,
+échoue sur l'ancienne ROM pour la commande 330, puis lie correctement
+`mr99i05` après correction. Les ressources de cette map (modèles, textures,
+collisions, minimap, scripts) existent et correspondent à celles de la base.
+
+Sortie actuelle : `rom/build/test_carte_college_arrivee.nds` et sa copie `.sav`.
+Construction et tests utilisent désormais ce nom par défaut. **12 contrôles
+automatiques passent**. Aucun succès en jeu encore confirmé pour cette version.
+
+## Validation en jeu et écriture du libellé
+
+L'utilisateur a ensuite confirmé le fonctionnement de l'entrée **Tokyo →
+College** et du retour **College → Tokyo** avec la version `arrivee`.
+Cette version est conservée comme référence validée.
+
+À sa demande, le libellé provisoire blanc dans un rectangle orange est
+remplacé par des lettres orange bordées de blanc, sur fond transparent.
+`tools/worldmap_label.py` lit les glyphes de `FONT12T.NFTR` (CGLP, CWDH et
+CMAP), utilise les pixels non nuls comme trait plein et ajoute le contour
+blanc d'un pixel. L'orange reprend exactement la valeur DS 0x061E du libellé
+Commerces. Aucun anticrénelage ni redimensionnement des glyphes.
+
+Sortie `rom/build/test_carte_college_style.nds` : seul le fichier graphique
+`MGMap_02.SPF_` diffère de la ROM `arrivee`. Scripts, overlay, ARM9 et route
+sont identiques. Les 12 contrôles passent ; aperçu du PAC décodé inspecté.
+La construction et les contrôles utilisent désormais la version `style`
+par défaut. Le libellé n'a pas été déplacé pendant cette correction.
+
+### Retour de caravane depuis le lieu Tokyo ajouté
+
+Le numéro global du lieu Tokyo ajouté est 12, alors que la sélection depuis
+la carte utilise la route 24. Le script commun 21110000 transmet au retour
+le numéro mémorisé (65549) à 0x307e ; sans case 12, le routeur 25010100 tombe
+sur la branche par défaut qui charge mr99i03. Une route alias 12 reproduit
+maintenant la destination, la position et l’orientation de la route 24.
+Les autres villes emploient déjà le même numéro global et numéro de route.
+Le Studio répare aussi les routes conservées par un ancien projet, avant la
+synchronisation finale des scripts. Tests : noms/positions identiques pour
+12 et 24, mise à jour et reconstruction idempotentes, script de caravane
+21110000 inchangé. ROM candidate mod_complet_caravane.nds produite depuis
+mod_complet.nds ; seuls eve/evet ont changé, aucune save modifiée.
+Le trajet complet reste à confirmer en jeu.

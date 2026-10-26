@@ -11,6 +11,7 @@ Usage:
   python tools/mapmod.py npc-park <map> <x> <z>  -> deplace la position des PNJ du bloc mrobj de la map
 Puis : python tools/build_rom.py rom/extracted rom/build/test_map.nds
 """
+import os
 import re
 import struct
 import sys
@@ -21,8 +22,8 @@ import ndspy.rom
 
 sys.path.insert(0, str(Path(__file__).parent))
 
-EXTRACTED = Path("rom/extracted/data")
-ROM_ORIG = Path("rom/original/jeu.nds")
+EXTRACTED = Path(os.environ.get("IE2_BUILD_DATA","rom/extracted/data"))
+ROM_ORIG = Path(os.environ.get("IE2_BUILD_SOURCE","rom/original/jeu.nds"))
 NSBTX = "data_iz/model/obj/fr/mr_nsbtx"
 MBLD = "data_iz/script/fr/mr_mbld"
 

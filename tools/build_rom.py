@@ -26,7 +26,7 @@ def collect_files(folder, file_list: list, base_path: Path):
 def main():
     extracted = Path(sys.argv[1]) if len(sys.argv) > 1 else Path("rom/extracted")
     out_nds   = Path(sys.argv[2]) if len(sys.argv) > 2 else Path("rom/build/test.nds")
-    rom_orig  = Path("rom/original/jeu.nds")
+    rom_orig  = Path(os.environ.get("IE2_BUILD_SOURCE","rom/original/jeu.nds"))
 
     print(f"Chargement de la ROM originale : {rom_orig}")
     rom = ndspy.rom.NintendoDSRom.fromFile(str(rom_orig))

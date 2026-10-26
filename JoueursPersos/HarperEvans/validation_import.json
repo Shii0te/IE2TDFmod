@@ -1,0 +1,27 @@
+{
+  "player": "Harper Evans",
+  "id": 2939,
+  "index": 2072,
+  "face_id": 3000,
+  "rom": "rom/build/test_harper.nds",
+  "save": "saves/test_harper.sav",
+  "project": "rom/projets/HarperEvans.json",
+  "source_blend": "JoueursPersos/Personnage_3D/Personnage_B.blend",
+  "source_blend_sha256": "1b6067c67a6cc2f6de223fd44527e3416a492b51c928bef8f574b8470420dde0",
+  "base_rom_sha256": "dc5517d64b0c758e899d3ec8425ab6b5d248b8cc1a32677d0143ef6bc1cda01b",
+  "output_rom_sha256": "cbe171feeee10e5ab02b75b04abce0b9a61d1942c4dcf2e8dc6b47f2ae3f9202",
+  "checks": [
+    "native body banks unchanged",
+    "all old face/hair blocks unchanged",
+    "all older unitbase slots unchanged",
+    "ARM9 unchanged",
+    "existing save roster unchanged",
+    "custom native model textures reload without warnings"
+  ],
+  "ingame_tested": false,
+  "temporary_2d_base": "Mark Evans",
+  "recruitment_team": 161,
+  "test_location": "Hokkaïdo, vallée enneigée (modèle Glen Garry)",
+  "body_shape": 0,
+  "body_build": 0
+}

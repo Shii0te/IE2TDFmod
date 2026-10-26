@@ -4,6 +4,7 @@ La ROM de travail avait reutilise mr99i03, qui est en realite la caravane.
 Ce correctif transfere la rue vers mr99i04/A=2701, restaure mr99i03 depuis la
 ROM originale et redirige uniquement la porte 8 de mr10b05 vers la nouvelle map.
 """
+import os
 import argparse
 import re
 import struct
@@ -21,7 +22,7 @@ import bcd
 import numpy as np
 
 
-ORIGINAL = Path("rom/original/jeu.nds")
+ORIGINAL = Path(os.environ.get("IE2_BUILD_SOURCE","rom/original/jeu.nds"))
 SOURCE_MAP = "mr99i03"
 DEST_MAP = "mr99i04"
 SOURCE_A = 2700
@@ -215,7 +216,14 @@ def transfer_area_scripts(current, original, dest_map=DEST_MAP, dest_a=DEST_A, t
         if marker not in original_texts:
             continue
         original_script = plain(orig_eve[key])
-        patched, ids = patch_caravan_crew(original_script, original_texts)
+        try:
+            patched, ids = patch_caravan_crew(original_script, original_texts)
+        except ValueError:
+            # A selected mod may already have changed this placement block.
+            # The temporary importer leaves such blocks alone; preserve them.
+            if plain(eve[key]) != original_script:
+                raise ValueError(f"Script {key} modifié pendant l’import et incompatible avec la restauration")
+            continue
         if not ids:
             continue
         current_script = plain(eve[key])
@@ -381,6 +389,20 @@ def configure_doors_and_spawns(
     write_entries(current, base, entries)
 
 
+def disable_primary_door(rom, map_name):
+    """Neutralise la porte principale héritée sans modifier les maps voisines."""
+    from add_map_npc import command
+    base=MAP_ARCHIVES['mbld']
+    entries=raw_entries(rom,base)
+    key=mapmod.map_key(map_name)
+    data=bytearray(plain(entries[key]))
+    for rid,off,size,op in mapmod_records_fallback(data):
+        if rid==8 and op==0x4027:
+            data[off:off+size]=command(rid,0x3070,[],[],size=size)
+    entries[key]=packed(data,entries[key])
+    write_entries(rom,base,entries)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--input", type=Path,
@@ -396,6 +418,8 @@ def main():
     parser.add_argument("--title", default="Nouvelle rue")
     parser.add_argument("--entry-map", default="mr10b05")
     parser.add_argument("--entry-door", type=int, default=8)
+    parser.add_argument("--no-direct-link", action="store_true",
+                        help="Ne crée aucune liaison principale ; accès par carte ou autre porte du projet.")
     parser.add_argument("--spawn-x", type=float, default=-0.03)
     parser.add_argument("--spawn-y", type=float, default=0.0)
     parser.add_argument("--spawn-z", type=float, default=19.15)
@@ -420,21 +444,24 @@ def main():
     add_mapidx(current, args.dest_map, args.dest_a)
     restored = transfer_area_scripts(current, original, args.dest_map, args.dest_a, args.title)
     copy_area_sprites(current, args.dest_a)
-    configure_doors_and_spawns(
-        current,
-        original,
-        dest_map=args.dest_map,
-        entry_map=args.entry_map,
-        entry_door_id=args.entry_door,
-        spawn_in_custom=(args.spawn_x, args.spawn_y, args.spawn_z),
-        door_in_custom=(args.door_x, args.door_y, args.door_z),
-        door_size_in_custom=(args.door_lx, args.door_ly, args.door_lz),
-        return_spawn_xyz=(args.return_x, args.return_y, args.return_z),
-    )
+    if args.no_direct_link:
+        disable_primary_door(current,args.dest_map)
+    else:
+        configure_doors_and_spawns(
+            current,
+            original,
+            dest_map=args.dest_map,
+            entry_map=args.entry_map,
+            entry_door_id=args.entry_door,
+            spawn_in_custom=(args.spawn_x, args.spawn_y, args.spawn_z),
+            door_in_custom=(args.door_x, args.door_y, args.door_z),
+            door_size_in_custom=(args.door_lx, args.door_ly, args.door_lz),
+            return_spawn_xyz=(args.return_x, args.return_y, args.return_z),
+        )
     args.output.parent.mkdir(parents=True, exist_ok=True)
     current.saveToFile(str(args.output))
     print(f"ROM : {args.output}")
-    print(
+    print('Accès principal par carte de ville ou porte supplémentaire.' if args.no_direct_link else
         f"Map autonome creee : {args.dest_map} (A={args.dest_a}) <-> {args.entry_map} (porte {args.entry_door}); "
         f"Spawn=({args.spawn_x}, {args.spawn_z}), Porte=({args.door_x}, {args.door_z})"
     )

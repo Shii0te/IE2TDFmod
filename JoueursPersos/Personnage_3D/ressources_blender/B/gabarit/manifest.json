@@ -1,0 +1,101 @@
+{
+  "source_rom": "C:\\Users\\User\\Documents\\ie2-modding\\rom\\original\\jeu.nds",
+  "source_sha256": "eac6593227e02a78e69a0954a3fa1b22c8e7bac400891e4eac8341faf78e8968",
+  "asset": {
+    "bank": "data_iz/model/char/pbb",
+    "key": 0,
+    "file": "pbb_0.nsbmd",
+    "models": [
+      {
+        "name": "pbb000000",
+        "counts": [
+          190,
+          102,
+          100,
+          2
+        ],
+        "nodes": [
+          "root",
+          "pbb000000",
+          "waist",
+          "chest",
+          "arm1L",
+          "arm2L",
+          "arm3L",
+          "arm1R",
+          "arm2R",
+          "arm3R",
+          "head",
+          "hailL",
+          "hairR",
+          "hair_buck",
+          "mant1",
+          "mant2",
+          "leg1L",
+          "leg2L",
+          "leg3L",
+          "leg1R",
+          "leg2R",
+          "leg3R"
+        ],
+        "materials": [
+          {
+            "name": "no00",
+            "texture": "no00",
+            "palette": "no00_pl"
+          },
+          {
+            "name": "pants00_0101",
+            "texture": "pants00",
+            "palette": "pants00_pl"
+          },
+          {
+            "name": "sch00_0101",
+            "texture": "sch00",
+            "palette": "sch00_pl"
+          },
+          {
+            "name": "socks00_0101",
+            "texture": "socks00",
+            "palette": "socks00_pl"
+          },
+          {
+            "name": "uni00_0101",
+            "texture": "uni00",
+            "palette": "uni00_pl"
+          },
+          {
+            "name": "uni01_0101",
+            "texture": "uni01",
+            "palette": "uni01_pl"
+          }
+        ]
+      }
+    ]
+  },
+  "texture_dependencies": [
+    {
+      "bank": "data_iz/model/char/ptb",
+      "key": 101,
+      "file": "ptb_101.nsbtx"
+    }
+  ],
+  "animation_keys": [],
+  "converter": "Apicula",
+  "converter_project": "https://github.com/scurest/apicula",
+  "gltf": {
+    "skins": 1,
+    "joints": [
+      16
+    ],
+    "animations": 0,
+    "meshes": 1
+  },
+  "reimport_supported": false,
+  "notes": [
+    "Pièce seule : le personnage complet n’est pas automatiquement assemblé.",
+    "Les originaux préservent tous les nœuds natifs ; le convertisseur peut ne garder que les articulations utiles.",
+    "Aucune association automatique entre personnage et animation n’est encore confirmée.",
+    "Réimport Blender vers ROM à développer."
+  ]
+}

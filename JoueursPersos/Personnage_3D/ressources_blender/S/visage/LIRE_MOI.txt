@@ -1,0 +1,4 @@
+Base 3D extraite du jeu. Ouvrir blender/*.blend, ou importer le GLB.
+Garder originaux/ et manifest.json pour les futurs imports.
+Ceci est une pièce du personnage, pas un assemblage complet.
+Le réimport dans la ROM n’est pas encore disponible : ne pas modifier une base définitive pour le moment.

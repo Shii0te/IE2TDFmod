@@ -1,0 +1,377 @@
+{
+  "kind": "ie2-mod-studio-project",
+  "format": 1,
+  "settings": {
+    "output_rom": "rom/build/mod_complet.nds",
+    "base_rom": "",
+    "save_file": "C:/Users/User/Documents/ie2-modding/saves/test_luca.sav",
+    "ui_mode": "advanced"
+  },
+  "items": [
+    {
+      "kind": "map",
+      "title": "mr99i05 (College David Evans)",
+      "target_desc": "1 porte(s) • ⚽ Défis",
+      "dest_map": "mr99i05",
+      "dest_a": 2702,
+      "slot_label": "mr99i05 (A=2702) — College David Evans",
+      "map_title": "College David Evans",
+      "use_blend": true,
+      "blend_file": "C:/Users/User/Documents/ie2-modding/mapPersos/College.blend",
+      "blender_exe": "C:\\Program Files\\Blender Foundation\\Blender 5.2\\blender.exe",
+      "scene_dir": "rom/export/ma_map_blender",
+      "minimap_png": "C:/Users/User/Documents/ie2-modding/rom/export/map_CollegeDavidEvans.png",
+      "orig_x": 118,
+      "orig_y": 125,
+      "scale_x": 3.2135,
+      "scale_z": 3.2135,
+      "conn_label": "mr02b04 (Porte 8) — Rivière → mr02b03",
+      "direct_link": false,
+      "entry_map": "mr02b04",
+      "entry_door": 8,
+      "return_xyz": [
+        15.0,
+        0.0,
+        -29.5
+      ],
+      "spawn_x": -0.03,
+      "spawn_y": 0.0,
+      "spawn_z": 19.15,
+      "door_x": 0.0,
+      "door_y": 0.0,
+      "door_z": 22.5,
+      "door_lx": 24.0,
+      "door_ly": 4.0,
+      "door_lz": 3.0,
+      "enable_encounters": true,
+      "minimap_mode": "doux",
+      "extra_doors": [
+        {
+          "dest": "mr16i06",
+          "x": 15.4,
+          "y": 5.8,
+          "z": -27.0,
+          "lx": 2.0,
+          "ly": 100.0,
+          "lz": 2.0,
+          "ax": 0.0,
+          "ay": 0.0,
+          "az": 13.0,
+          "bx": 15.4,
+          "by": 5.8,
+          "bz": -24.0,
+          "back_door": 8
+        }
+      ]
+    },
+    {
+      "kind": "npc",
+      "title": "David Evans (tête David Evans, tenue Équipe 99 (ligne 457))",
+      "create_new": true,
+      "npc_name": "David Evans",
+      "head_pid": 1107,
+      "outfit_row": 457,
+      "target_desc": "mr99i05 (X=9.75, Z=-25.83)",
+      "char_id": 1107,
+      "char_index": 1038,
+      "char_name": "David Evans",
+      "target_map": "mr99i05",
+      "x": 9.75,
+      "y": 0.0,
+      "z": -25.83,
+      "direction": 90.0,
+      "use_dlg": true,
+      "dlg_text": "Salut Mark, Je suis de retour au japon!\nJ'ai fondé ce collège pour y faire \napprendre le foot!",
+      "bubbles": [
+        {
+          "who": "npc",
+          "text": "Salut Mark, Je suis de retour au japon!\nJ'ai fondé ce collège pour y faire \napprendre le foot!"
+        },
+        {
+          "who": "mark",
+          "text": "Grand-père!\nJe ne te savais pas en vie..."
+        },
+        {
+          "who": "npc",
+          "text": "J'ai fuit Ray Dark pendant 40ans.\nMais maintenant, je suis libre \nde vivre comme je veux!"
+        },
+        {
+          "who": "mark",
+          "text": "Incroyable! \nTu m'avais tellement manqué Grand-père!"
+        },
+        {
+          "who": "npc",
+          "text": "Moi aussi je suis content de te revoir Mark"
+        }
+      ],
+      "replace_all": false
+    },
+    {
+      "kind": "npc",
+      "title": "Elève (tête Collégien 39, tenue Raimon (ligne 416))",
+      "create_new": true,
+      "npc_name": "Elève",
+      "head_pid": 1539,
+      "outfit_row": 416,
+      "target_desc": "mr99i05 (X=2.7, Z=-5.71)",
+      "char_id": 1539,
+      "char_index": 1205,
+      "char_name": "Collégien 39",
+      "target_map": "mr99i05",
+      "x": 2.7,
+      "y": 0.0,
+      "z": -5.71,
+      "direction": 90.0,
+      "use_dlg": true,
+      "dlg_text": "David nous apprend tout du foot ici.\nIl est vraiment incroyable!",
+      "bubbles": [
+        {
+          "who": "npc",
+          "text": "David nous apprend tout du foot ici.\nIl est vraiment incroyable!"
+        }
+      ],
+      "replace_all": false
+    },
+    {
+      "kind": "npc",
+      "title": "Elève (tête Collégienne 20, tenue Raimon (ligne 416))",
+      "create_new": true,
+      "npc_name": "Elève",
+      "head_pid": 1580,
+      "outfit_row": 416,
+      "target_desc": "mr99i05 (X=2.9, Z=0.31)",
+      "char_id": 1580,
+      "char_index": 1246,
+      "char_name": "Collégienne 20",
+      "target_map": "mr99i05",
+      "x": 2.9,
+      "y": 0.0,
+      "z": 0.31,
+      "direction": 270.0,
+      "use_dlg": true,
+      "dlg_text": "Je suis venue ici car on m'a dit qu'un\ngrand entraineur etait la!",
+      "bubbles": [
+        {
+          "who": "npc",
+          "text": "Je suis venue ici car on m'a dit qu'un\ngrand entraineur etait la!"
+        },
+        {
+          "who": "npc",
+          "text": "Grace à lui, je vais devenir \nla meilleure joueuse de football\nau monde, vous allez voir!"
+        }
+      ],
+      "replace_all": false
+    },
+    {
+      "city": 1,
+      "label": "College\nDavid Evans",
+      "label_scale": 95,
+      "letter_spacing": 0,
+      "line_gap": 0,
+      "compact": false,
+      "target_map": "mr99i05",
+      "point": [
+        184.0,
+        56.0
+      ],
+      "arrival": [
+        -22.0,
+        4.8,
+        2.0
+      ],
+      "exit_position": [
+        -9.5,
+        4.8,
+        -29.0
+      ],
+      "exit_size": [
+        3.0,
+        3.0,
+        4.0
+      ],
+      "direction": 0.0,
+      "exits": [
+        {
+          "target_map": "mr99i05",
+          "exit_position": [
+            -9.5,
+            4.8,
+            -33.0
+          ],
+          "exit_size": [
+            4.0,
+            3.0,
+            2.0
+          ]
+        },
+        {
+          "target_map": "mr99i05",
+          "exit_position": [
+            -29.0,
+            2.8,
+            2.0
+          ],
+          "exit_size": [
+            2.0,
+            3.0,
+            8.0
+          ]
+        }
+      ],
+      "kind": "worldmap",
+      "title": "College / David Evans",
+      "target_desc": "Tokyo → mr99i05"
+    },
+    {
+      "kind": "player",
+      "title": "Harper Evans (Harper)",
+      "target_desc": "Map perso mr99i05 (X=-5.601, Z=-27.696)",
+      "full_name": "Harper Evans",
+      "short_name": "Harper",
+      "desc": "Un milieu offensif mysterieux\nvenu du Nord.",
+      "elem": 4,
+      "elem_str": "4 - Terre",
+      "pos_str": "FW - Attaquant (0x80)",
+      "pos_byte": 128,
+      "gender": 1,
+      "age": 12,
+      "school": 1,
+      "app_idx": 380,
+      "custom_head_blend": "C:/Users/User/Documents/ie2-modding/JoueursPersos/Personnage_3D/Personnage_B.blend",
+      "custom_portrait": "C:/Users/User/Documents/ie2-modding/JoueursPersos/Personnage_3D/visage/Sans titre-6_64x64_retouche.png",
+      "custom_icon": "",
+      "custom_portrait_png": null,
+      "custom_icon_png": null,
+      "custom_portrait_source": "",
+      "custom_icon_source": "",
+      "custom_sprite": "",
+      "sprite_head_shape": 338,
+      "sprite_palette_source": 447,
+      "sprite_palette_colors": [
+        "#241b11",
+        "#ff00ff",
+        "#ff00ff",
+        "#ff00ff",
+        "#ff00ff",
+        "#ff00ff",
+        "#413120",
+        "#f6d5b4",
+        "#f6f6f6",
+        "#472e14",
+        "#5c391b",
+        "#4b3016",
+        "#9c5231",
+        "#d57b41",
+        "#ffb473"
+      ],
+      "native_challenge_team": true,
+      "challenge_team_template": 118,
+      "search_model_id": 364,
+      "challenge_count": 3,
+      "challenge_level": 75,
+      "challenge_rules": [
+        23,
+        26,
+        29
+      ],
+      "recruit_direction": 45.0,
+      "loc_str": "📍 Tokyo — devant la gare. (modèle : Lugubre, ID 43)",
+      "scene_id": 43,
+      "pe": [
+        65,
+        239,
+        1
+      ],
+      "pt": [
+        63,
+        181,
+        1
+      ],
+      "stats": {
+        "Frappe": [
+          22,
+          109,
+          1
+        ],
+        "Puissance": [
+          21,
+          102,
+          1
+        ],
+        "Defense": [
+          10,
+          45,
+          4
+        ],
+        "Precision": [
+          17,
+          83,
+          1
+        ],
+        "Vitesse": [
+          21,
+          102,
+          1
+        ],
+        "Hargne": [
+          17,
+          81,
+          1
+        ],
+        "Endurance": [
+          11,
+          61,
+          2
+        ]
+      },
+      "stat_generator": {
+        "role": "FW - Attaquant",
+        "level": "Exceptionnel",
+        "assets": [
+          "Frappe",
+          "Dribble",
+          "Vitesse",
+          "Puissance"
+        ]
+      },
+      "moves": [
+        [
+          143,
+          1,
+          "143 - Tornade de feu [Tir Feu]"
+        ],
+        [
+          262,
+          9,
+          "262 - Tempête de feu [Tir Feu]"
+        ],
+        [
+          207,
+          13,
+          "207 - Eclair pulvérisant [Tir Vent]"
+        ],
+        [
+          296,
+          20,
+          "296 - Choc de la vouivre [Tir Bois]"
+        ]
+      ],
+      "texts": {
+        "4": "Salut, les gars! Vous jouez au foot \nau collège Raimon, non?",
+        "5": "Vous rejoindre? Je ne sais pas trop, \nle foot ne m'amuse plus autant...\nAffrontons-nous d'abord pour voir.",
+        "6": "Parfait! Jouons au foot.\nPeut-être que je prendrais du plaisir\nen jouant contre vous...",
+        "7": "Ah d'accord... Vous aussi, le foot\nne vous intéresse plus autant qu'avant...",
+        "8": "Vous revoilà? \nVous voulez bien m'affronter au final?",
+        "9": "Mhh, votre jeu est intéressant\nrecommencons svp !",
+        "10": "Encore, vous jouez vraiment bien.\nJe veux revoir ca une dernière fois!",
+        "11": "Les gars, ça fait si longtemps que\nje n'ai pas autant aimé un match!\nJouons ensemble!",
+        "12": "C'est bien ce que je me disais,\nje m'ennuie dans ce sport..."
+      },
+      "use_custom_map": true,
+      "custom_map": "mr99i05",
+      "rx": -5.601,
+      "rz": -27.696,
+      "rhint": "dans le collège de ton grand père."
+    }
+  ]
+}

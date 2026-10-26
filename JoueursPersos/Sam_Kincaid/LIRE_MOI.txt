@@ -1,0 +1,4 @@
+Extraction de référence, ROM inchangée.
+Le dossier sprites contient des PNG ouvrables : les atlas tête/corps montrent les 72 images de direction et d’animation, et les palettes montrent les 16 couleurs DS. Chaque case de l’atlas correspond à une image. Pour personnaliser la tête dans le Studio, exporte le modèle depuis Apparence puis charge l’atlas PNG modifié.
+Les NSBMD conservent les nœuds natifs ; aucun fichier Blender articulé n’est encore généré.
+Le manifeste indique les dépendances encore inconnues.

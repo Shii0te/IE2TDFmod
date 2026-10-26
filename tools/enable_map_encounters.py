@@ -1,4 +1,5 @@
 """Active les defis aleatoires de la gare dans la rue mr99i04."""
+import os
 import argparse
 import struct
 import sys
@@ -15,7 +16,7 @@ from separate_custom_map import raw_entries, write_entries, plain, packed
 
 AREA_SCRIPT = 25042701
 STATION_ENCOUNTER_PROFILE = 5
-ORIGINAL_ROM = Path("rom/original/jeu.nds")
+ORIGINAL_ROM = Path(os.environ.get("IE2_BUILD_SOURCE","rom/original/jeu.nds"))
 
 
 def patch_encounters(data, profile=STATION_ENCOUNTER_PROFILE):

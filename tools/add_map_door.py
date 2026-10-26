@@ -60,15 +60,22 @@ def add_door(mbld: bytes, dest_map: str, door_xyz, size=(2.0, 3.0, 2.0), arrival
     if nrec != len(recs) or recs[-1][3] != END_OP:
         raise ValueError("structure inattendue (nombre d'enregistrements ou marqueur de fin)")
     tpl = next((r for r in recs if r[3] == DOOR_OP), None)
+    # Native 25-field door layout verified in mr02b04 and mr02i01.
+    # All optional fields are neutral; no donor script references are inherited.
     if tpl is None:
-        raise ValueError("aucune porte modele dans cette map")
+        fields=[0]*25
+        fields[15]=-1
+        door=bytearray(struct.pack('<HHHBB',0,124,DOOR_OP,25,1)
+                       +bytes.fromhex('22222212132122122222222202000000')
+                       +struct.pack('<25i',*fields))
+    else:
+        o, _, ln, _ = tpl
+        door=bytearray(d[o:o+ln])
     if len(tail_entries(d, tail)) != ntail:
         raise ValueError("nombre d'entrees de la table finale incoherent")
     if len(dest_map) != 7:
         raise ValueError("nom de map attendu : mrAAxNN")
-    o, _, ln, _ = tpl
-    n = d[o + 6]
-    door = bytearray(d[o:o + ln])
+    n = door[6]
     base = 8 + 4 * ((n + 7) >> 3)
     new_id = recs[-1][1]                      # id de l'ancien marqueur de fin
     struct.pack_into("<H", door, 0, new_id)

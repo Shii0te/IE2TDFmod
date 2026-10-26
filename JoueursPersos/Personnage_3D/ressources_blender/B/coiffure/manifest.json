@@ -1,0 +1,70 @@
+{
+  "source_rom": "C:\\Users\\User\\Documents\\ie2-modding\\rom\\original\\jeu.nds",
+  "source_sha256": "eac6593227e02a78e69a0954a3fa1b22c8e7bac400891e4eac8341faf78e8968",
+  "asset": {
+    "bank": "data_iz/model/char/pbh",
+    "key": 100,
+    "file": "pbh_100.nsbmd",
+    "models": [
+      {
+        "name": "pbh00000100",
+        "counts": [
+          75,
+          43,
+          43,
+          0
+        ],
+        "nodes": [
+          "root",
+          "pbh00000100",
+          "waist",
+          "chest",
+          "arm1L",
+          "arm2L",
+          "arm3L",
+          "arm1R",
+          "arm2R",
+          "arm3R",
+          "head",
+          "hailL",
+          "hairR",
+          "hair_buck",
+          "mant1",
+          "mant2",
+          "leg1L",
+          "leg2L",
+          "leg3L",
+          "leg1R",
+          "leg2R",
+          "leg3R"
+        ],
+        "materials": [
+          {
+            "name": "head00_0001_",
+            "texture": "head00",
+            "palette": "head00_pl"
+          }
+        ]
+      }
+    ]
+  },
+  "texture_dependencies": [],
+  "animation_keys": [],
+  "converter": "Apicula",
+  "converter_project": "https://github.com/scurest/apicula",
+  "gltf": {
+    "skins": 1,
+    "joints": [
+      4
+    ],
+    "animations": 0,
+    "meshes": 1
+  },
+  "reimport_supported": false,
+  "notes": [
+    "Pièce seule : le personnage complet n’est pas automatiquement assemblé.",
+    "Les originaux préservent tous les nœuds natifs ; le convertisseur peut ne garder que les articulations utiles.",
+    "Aucune association automatique entre personnage et animation n’est encore confirmée.",
+    "Réimport Blender vers ROM à développer."
+  ]
+}

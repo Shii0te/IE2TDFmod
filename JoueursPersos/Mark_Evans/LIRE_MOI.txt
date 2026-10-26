@@ -1,0 +1,4 @@
+Extraction de référence, ROM inchangée.
+Les PNG de sprites montrent uniquement la première image ; les BIN conservent toutes les données.
+Les NSBMD conservent les nœuds natifs ; aucun fichier Blender articulé n’est encore généré.
+Le manifeste indique les dépendances encore inconnues.

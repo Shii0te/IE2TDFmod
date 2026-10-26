@@ -10,3 +10,5 @@ saves/
 *.sav
 *.blend1
 test_decoded_*.png
+
+.tools/apicula/

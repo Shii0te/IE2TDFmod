@@ -11,7 +11,7 @@ import shutil
 import ndspy.rom
 import ndspy.lz10
 import ndspy.code
-from PIL import Image, ImageDraw
+from PIL import Image
 
 from separate_custom_map import raw_entries, plain, packed, write_entries, MAP_ARCHIVES
 from fix_test_minimap import EVE, EVET, records, text_records
@@ -148,35 +148,32 @@ def extend_overlay(rom):
     rom.arm9OverlayTable = ndspy.code.saveOverlayTable({**rom.loadArm9Overlays(), 48: overlay})
 
 
-def college_pac():
-    """Libellé graphique de test, caractères bitmap 5x7 et palette DS."""
-    glyphs = {
-        'C': ['01111','10000','10000','10000','10000','10000','01111'],
-        'o': ['00000','00000','01110','10001','10001','10001','01110'],
-        'l': ['11000','01000','01000','01000','01000','01000','00110'],
-        'e': ['00000','00000','01110','10001','11111','10000','01111'],
-        'g': ['00000','01111','10001','10001','01111','00001','01110'],
-    }
-    im = Image.new('P', (64,24), 0)
-    draw = ImageDraw.Draw(im)
-    draw.rectangle((8,7,54,19), fill=3)
-    draw.rectangle((7,6,53,18), fill=1)
-    draw.rectangle((8,7,52,17), fill=2)
-    for index, char in enumerate('College'):
-        for y, row in enumerate(glyphs[char]):
-            for x, bit in enumerate(row):
-                if bit == '1':
-                    im.putpixel((10+index*6+x,9+y),1)
-    colors = [0, 0x7fff, (31 | 16 << 5), (12 | 6 << 5)] + [0]*12
+def college_pac(rom, title='College', **style):
+    """Libellé orange bordé de blanc, avec la police FONT12T du jeu."""
+    from worldmap_label import label_canvas
+    label=label_canvas(bytes(rom.getFileByName('data_iz/font/FONT12T.NFTR')),title,**style)
+    width,height=label.size
+    im = Image.new('P', (width,height), 0)
+    left,top=0,0
+    for y in range(label.height):
+        for x in range(label.width):
+            red,green,blue,alpha=label.getpixel((x,y))
+            if alpha:
+                im.putpixel((left+x,top+y),1 if (red,green,blue)==(255,255,255) else 2)
+    # Palette du libellé Commerces : blanc et orange DS 0x061e.
+    colors = [0,0x7fff,0x061e]+[0]*13
     tiles = bytearray()
-    for ty in range(3):
-        for tx in range(8):
+    for ty in range(height//8):
+        for tx in range(width//8):
             for y in range(8):
                 for x in range(0,8,2):
                     tiles.append(im.getpixel((tx*8+x,ty*8+y)) | im.getpixel((tx*8+x+1,ty*8+y)) << 4)
     # PAC : palette, table de tuiles, données 4bpp.
-    header = struct.pack('<8I', 3,32,32,64,48,112,len(tiles),112+len(tiles))
-    return header+struct.pack('<16H',*colors)+struct.pack('<24H',*range(24))+tiles
+    count=(width//8)*(height//8)
+    tile_offset=(64+count*2+31)//32*32
+    header = struct.pack('<8I', 3,32,32,64,count*2,tile_offset,len(tiles),tile_offset+len(tiles))
+    result=header+struct.pack('<16H',*colors)+struct.pack('<'+'H'*count,*range(count))
+    return result+bytes(tile_offset-len(result))+tiles
 
 
 def extend_graphics(rom):
@@ -207,7 +204,7 @@ def extend_graphics(rom):
     geometry[(10-1)*24+8:(10-1)*24+12] = bytes([12,2,4,1])
     geometry[(11-1)*24+8:(11-1)*24+12] = bytes([12,2,4,1])
     draw[1],draw[2] = len(geometry),add_blob(geometry)
-    pac = college_pac()
+    pac = college_pac(rom)
     items.append([b'MADNP37.PAC',len(pac),add_blob(pac),0])
     payload.extend(bytes((-len(payload)) % 32))
     struct.pack_into('<I',payload,16,len(payload))
@@ -223,14 +220,14 @@ def extend_graphics(rom):
     rom.setFileByName(path,ndspy.lz10.compress(result))
 
 
-def add_route(rom):
+def add_route(rom, route_id=24, target_map="mr99i05", arrival=(-9.5,4.800048828125,-26), direction=0):
     eve = raw_entries(rom,EVE)
     evet = raw_entries(rom,EVET)
     key = 25010100
     source = plain(eve[key])
     text_source = plain(evet[key])
     source_records = list(records(source))
-    assert not any(op==0x600d and U32(source,off+16)==24 for _,off,_,op in source_records)
+    assert not any(op==0x600d and U32(source,off+16)==route_id for _,off,_,op in source_records)
     old_text_count = struct.unpack_from('<H',source,14)[0]
     shift = lambda rid: rid+10 if rid>=329 else rid
 
@@ -244,6 +241,14 @@ def add_route(rom):
             if typ==4:
                 value=U32(data,start+index*4)
                 struct.pack_into('<I',data,start+index*4,reference(value))
+        # 6001/6002 portent aussi un numéro de commande en argument 1,
+        # encodé comme entier (type 1), pas comme référence de type 4.
+        # Ce lien structurel doit suivre la réindexation du script.
+        opcode=struct.unpack_from('<H',data,4)[0]
+        if opcode in (0x6001,0x6002):
+            assert argc==2
+            target=U32(data,start+4)
+            struct.pack_into('<I',data,start+4,reference(target))
         return data
 
     clone = []
@@ -251,10 +256,10 @@ def add_route(rom):
         if 74<=rid<=83:
             new=copy_record(source[off:off+size],rid+255,lambda v:v+255 if 74<=v<=83 else shift(v))
             start=fields_offset(new)
-            if rid==74: struct.pack_into('<I',new,start+4,24)
+            if rid==74: struct.pack_into('<I',new,start+4,route_id)
             if rid==75: struct.pack_into('<I',new,start,old_text_count)
-            if rid==78: struct.pack_into('<3i',new,start+8,-38912,19661,-106496)
-            if rid==80: struct.pack_into('<i',new,start+8,0)
+            if rid==78: struct.pack_into('<3i',new,start+8,*[round(v*4096) for v in arrival])
+            if rid==80: struct.pack_into('<i',new,start+8,round(direction*4096))
             clone.append(new)
     assert len(clone)==10
     body=bytearray()
@@ -267,9 +272,20 @@ def add_route(rom):
         rid,kind,size,index=struct.unpack_from('<4H',text_body,offset)
         struct.pack_into('<H',text_body,offset,shift(rid))
         offset+=size
-    label=b'mr99i05\0'
+    label=target_map.encode('ascii')+b'\0'
     label+=bytes((-len(label))%4)
-    text_body.extend(struct.pack('<4H',330,1,8+len(label),old_text_count)+label)
+    text_body.extend(struct.pack('<4H',330,1,8+len(label),0)+label)
+    # Le chargeur ARM9 (02036314..020363B4) parcourt simultanément les
+    # commandes et les textes, sans recherche arrière. L'ordre EVET est
+    # obligatoire : sinon la commande 330 conserve un entier au lieu du
+    # pointeur vers le nom de map, et le décor n'est pas chargé.
+    text_entries=[]
+    offset=0
+    while offset<len(text_body):
+        size=struct.unpack_from('<H',text_body,offset+4)[0]
+        text_entries.append(bytes(text_body[offset:offset+size]))
+        offset+=size
+    text_body=bytearray(b''.join(sorted(text_entries,key=lambda entry:struct.unpack_from('<HH',entry,0))))
     header=bytearray(source[:32])
     struct.pack_into('<IHHII',header,8,32+len(body)+len(text_body),len(source_records)+10,
                      old_text_count+1,len(body),len(text_body))
@@ -298,9 +314,12 @@ def change_exit(rom):
 
 
 def main():
-    import ndspy.code
+    import argparse
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--output',type=Path,default=ROOT/'rom/build/test_carte_college_style.nds')
+    args=parser.parse_args()
     source=ROOT/'rom/build/test_sortie_carte_college.nds'
-    output=ROOT/'rom/build/test_carte_college.nds'
+    output=args.output
     save=ROOT/'saves/test_luca.sav'
     digest=hashlib.sha256(save.read_bytes()).hexdigest()
     rom=ndspy.rom.NintendoDSRom.fromFile(str(source))

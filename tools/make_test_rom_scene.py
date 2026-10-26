@@ -7,6 +7,8 @@ Usage: python tools/make_test_rom_scene.py <dossier_scene> [map_source=mr02b07] 
 import subprocess
 import sys
 
+skip_build = "--skip-build" in sys.argv
+if skip_build:sys.argv.remove("--skip-build")
 py = sys.executable
 scene = sys.argv[1]
 mini = sys.argv[sys.argv.index("--minimap") + 1] if "--minimap" in sys.argv else None
@@ -55,4 +57,5 @@ run("tools/mapmod.py", "exit", clone, "8", "mr10b05")
 run("tools/mapmod.py", "spawn", clone, "8", "61440", "0", "-120832")
 run("tools/mapmod.py", "exit", "mr10b05", "8", clone)
 run("tools/mapmod.py", "spawn", "mr10b05", "8", "-122", "0", "78467")
-print(run("tools/build_rom.py", "rom/extracted", "rom/build/test_ma_map.nds").splitlines()[-1])
+if not skip_build:
+    print(run("tools/build_rom.py", "rom/extracted", "rom/build/test_ma_map.nds").splitlines()[-1])

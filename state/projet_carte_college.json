@@ -1,0 +1,40 @@
+{
+  "kind": "ie2-mod-studio-project",
+  "format": 1,
+  "settings": {
+    "output_rom": "rom/build/mod_studio_college.nds",
+    "base_rom": "rom/build/test_carte_college_style.nds",
+    "save_file": "saves/test_luca.sav",
+    "ui_mode": "simple"
+  },
+  "items": [
+    {
+      "city": 1,
+      "label": "College",
+      "target_map": "mr99i05",
+      "point": [
+        160.0,
+        136.0
+      ],
+      "arrival": [
+        -9.5,
+        4.8,
+        -26.0
+      ],
+      "exit_position": [
+        -9.5,
+        4.8,
+        -29.0
+      ],
+      "exit_size": [
+        3.0,
+        3.0,
+        4.0
+      ],
+      "direction": 0.0,
+      "kind": "worldmap",
+      "title": "College",
+      "target_desc": "Tokyo → mr99i05"
+    }
+  ]
+}

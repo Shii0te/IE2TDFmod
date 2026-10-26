@@ -134,6 +134,7 @@ def main():
     p.add_argument("--keep-npcs", action="store_true")
     p.add_argument("--remove-caravan-crew", action="store_true",
                    help="Retirer les trois placements de caravane des scripts communs")
+    p.add_argument("--no-preview", action="store_true", help="Ne pas exporter l’aperçu PNG intermédiaire")
     args = p.parse_args()
     if args.input.resolve() == args.output.resolve():
         p.error("Utiliser un fichier de sortie distinct pour conserver la ROM testee")
@@ -171,10 +172,12 @@ def main():
     assert block(rom, map2d.B, key) == minimap
     args.output.parent.mkdir(parents=True, exist_ok=True)
     preview = args.output.with_suffix(".png")
-    map2d.decode(minimap).save(preview)
+    if not args.no_preview:
+        map2d.decode(minimap).save(preview)
     rom.saveToFile(str(args.output))
     print(f"ROM : {args.output}")
-    print(f"Apercu : {preview}")
+    if not args.no_preview:
+        print(f"Apercu : {preview}")
     print(f"Calibration : origine={origin}, pixels/unite={scale}")
     print(f"Placements communs retires : {sum(map(len, crew_changes.values()))} dans {len(crew_changes)} scripts")
     print("PNJ : retrait a confirmer en jeu apres reentree dans la map.")

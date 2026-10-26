@@ -40,8 +40,9 @@ ELEMENT = 0x03          # 01=Vent 03=Feu 04=Terre (unitbase +0x5A / usearch +0x2
 SCENE_TEMPLATE_ID = 898   # Glen Garry : Hokkaido, "dans la vallee enneigee"
 
 # Repliques du recrutement, par numero de message du bloc evet (voir tools/evet_dump.py).
-# 4 = premiere rencontre, 5 = proposition du defi, 6 = accepte, 7 = refuse, 8-9 = on revient le voir,
-# 10 = defi gagne (il rejoint), 11 = defi perdu. 12-21 = Hillman (indications du lieu, gardees du modele de scene).
+# 4 = premiere rencontre, 5 = proposition du defi, 6 = accepte, 7 = refuse,
+# 8 = nouvelle rencontre, 9 = reaction apres victoire, 10 = il rejoint l'equipe,
+# 11 = reaction apres defaite. 12-21 = Hillman (indications du lieu, gardees du modele de scene).
 # Max ~44 caracteres par ligne, 3 lignes ; "\n" = retour a la ligne.
 NEW_TEXTS = {
     4: "Hein? Vous me cherchiez? On m'appelle\nLuca. Je viens du Nord.",
@@ -107,14 +108,22 @@ FILES = [
     "data_iz/logic/fr/team.pkb",
 ]
 TEAM_RECORD = 320
-CHALLENGE_TEAM_KEYS = range(101, 271)   # equipes lancees comme defi (hors de cette plage : match)
+CHALLENGE_TEAM_KEYS = range(101, 271)   # equipes natives utilisees par les scenes de recrutement
+USE_NATIVE_CHALLENGE_TEAM = False
+CHALLENGE_TEAM_TEMPLATE_OVERRIDE = None
+CHALLENGE_AVERAGE_LEVEL = None
+CHALLENGE_RULE_ID = None
+CHALLENGE_RULE_IDS = None
+SEARCH_TEMPLATE_ID = None
+NEW_SEARCH_NAME = None
 MATCH_PATTERN = bytes.fromhex("0c200301" "11010000")   # enregistrement 'lancer le match' ; la cle d'equipe suit sur 4 octets
 PK_ARCHIVES = ["data_iz/script/fr/evet", "data_iz/script/fr/eve"]   # textes / scripts de scene par joueur
 UB, US, STR, SR = 96, 80, 128, 56
 
 
 def enc(s: str, size: int) -> bytes:
-    b = s.encode("ascii")
+    from ie2_text import encode_field_text
+    b = encode_field_text(s)
     if len(b) >= size:
         raise ValueError(f"'{s}' trop long pour {size} octets")
     return b + b"\0" * (size - len(b))
@@ -167,38 +176,147 @@ def rewrite_texts(d, texts):
         out += struct.pack("<HHHH", rid, typ, 8 + len(body), num) + body
         o += ln
     if o != len(d) or done != set(texts):
-        sys.exit(f"Bloc de textes inattendu (fin {o}/{len(d)}, remplaces {sorted(done)}).")
+        raise ValueError(f"Bloc de textes inattendu (fin {o}/{len(d)}, remplaces {sorted(done)}).")
     struct.pack_into("<I", out, 0, len(out) - 4)
     print(f"  {len(done)} repliques remplacees")
     return bytes(out)
 
 
-def join_team(team_key, new_id):
-    """Ajoute new_id dans le premier emplacement vide (ID 0) de l'equipe team_key."""
-    pkh = load("data_iz/logic/fr/team.pkh")
-    pkb = load("data_iz/logic/fr/team.pkb")
-    n = struct.unpack_from("<H", pkh, 0x16)[0]
-    keys = [struct.unpack_from("<I", pkh, 0x30 + 4*i)[0] for i in range(n)]
-    base = keys.index(team_key) * TEAM_RECORD
-    slot = next(i for i in range(64, TEAM_RECORD - 7, 8) if struct.unpack_from("<H", pkb, base + i)[0] == 0)
-    struct.pack_into("<H", pkb, base + slot, new_id)
-    print(f"  ID {new_id} ajoute a l'equipe {team_key}, emplacement {(slot - 64)//8 + 1}")
-    save("data_iz/logic/fr/team.pkb", pkb)
+def create_challenge_team(template_key, new_id):
+    """Copie l’équipe native, sans les injections des compilations précédentes."""
+    def set_levels(record):
+        if CHALLENGE_AVERAGE_LEVEL is not None:
+            level = int(CHALLENGE_AVERAGE_LEVEL)
+            if not 1 <= level <= 99:
+                raise ValueError('Niveau moyen du défi : choisis de 1 à 99.')
+            # Les quatre niveaux adverses sont stockés en +0x36..+0x39.
+            record[0x36:0x3a] = bytes([level]) * 4
+    if USE_NATIVE_CHALLENGE_TEAM:
+        if template_key not in CHALLENGE_TEAM_KEYS:raise ValueError('Équipe de défi native hors plage.')
+        header=load('data_iz/logic/fr/team.pkh');body=load('data_iz/logic/fr/team.pkb')
+        count=struct.unpack_from('<H',header,22)[0]
+        keys=[struct.unpack_from('<I',header,48+4*i)[0] for i in range(count)]
+        start=keys.index(template_key)*TEAM_RECORD
+        record=bytearray(body[start:start+TEAM_RECORD])
+        set_levels(record)
+        slots=list(range(64,TEAM_RECORD-7,8))
+        if not any(struct.unpack_from('<H',record,s)[0]==new_id for s in slots):
+            slot=next((s for s in slots if struct.unpack_from('<H',record,s)[0]==0),None)
+            if slot is None:raise ValueError('Équipe de défi native pleine.')
+            struct.pack_into('<H',record,slot,new_id)
+        body[start:start+TEAM_RECORD]=record;save('data_iz/logic/fr/team.pkb',body)
+        return template_key
+    import ndspy.rom
+    original=ndspy.rom.NintendoDSRom.fromFile(str(ROM_ORIG))
+    native_header=bytes(original.getFileByName('data_iz/logic/fr/team.pkh'))
+    native_body=bytes(original.getFileByName('data_iz/logic/fr/team.pkb'))
+    native_count=struct.unpack_from('<H',native_header,0x16)[0]
+    native_keys=[struct.unpack_from('<I',native_header,0x30+4*i)[0] for i in range(native_count)]
+    if template_key not in native_keys:raise ValueError('Équipe modèle absente de la ROM originale.')
+    offset=native_keys.index(template_key)*TEAM_RECORD
+    record=bytearray(native_body[offset:offset+TEAM_RECORD])
+    set_levels(record)
+    slots=list(range(64,TEAM_RECORD-7,8))
+    # Be idempotent for an existing ID, although new IDs normally cannot occur here.
+    for slot in slots:
+        if struct.unpack_from('<H',record,slot)[0]==new_id:struct.pack_into('<H',record,slot,0)
+    slot=next((slot for slot in slots if struct.unpack_from('<H',record,slot)[0]==0),None)
+    if slot is None:raise ValueError('Équipe de défi pleine : aucun emplacement disponible pour le joueur.')
+    struct.pack_into('<H',record,slot,new_id)
+    header=load('data_iz/logic/fr/team.pkh')
+    body=load('data_iz/logic/fr/team.pkb')
+    count=struct.unpack_from('<H',header,0x16)[0]
+    keys=[struct.unpack_from('<I',header,0x30+4*i)[0] for i in range(count)]
+    if len(body)!=count*TEAM_RECORD:raise ValueError('Archive des équipes incohérente.')
+    key=max(keys)+1
+    if key>65535:raise ValueError('Plus aucun identifiant d’équipe disponible.')
+    result=bytearray(header[:0x30])+struct.pack('<'+'I'*(count+1),*keys,key)
+    result.extend(bytes((-len(result))%16))
+    struct.pack_into('<H',result,0x16,count+1)
+    save('data_iz/logic/fr/team.pkh',result)
+    save('data_iz/logic/fr/team.pkb',body+record)
+    return key
 
 
-def challenge_team(key):
-    """Cle de l'equipe de defi lancee par le script de scene (eve) du joueur de cle key."""
+def redirect_challenge_team(script,old_key,new_key):
+    data=bytearray(script)
+    positions=[i+8 for i in range(len(data)-11) if data[i:i+8]==MATCH_PATTERN and struct.unpack_from('<I',data,i+8)[0]==old_key]
+    if not positions:raise ValueError('Défi introuvable dans le script de recrutement.')
+    for offset in positions:struct.pack_into('<I',data,offset,new_key)
+    return bytes(data)
+
+
+def set_challenge_rule(script, rule_id):
+    """Change la règle gamerule de chaque lancement du défi dans une scène."""
+    if rule_id is None:
+        return script
+    if int(rule_id) not in (21, 22, 23, 24, 25, 26, 29):
+        raise ValueError('Règle de défi non prise en charge.')
+    data = bytearray(script)
+    positions = [i + 16 for i in range(len(data) - 20)
+                 if data[i:i+8] == MATCH_PATTERN]
+    if not positions:
+        raise ValueError('Aucun défi à configurer dans cette scène.')
+    for pos in positions:
+        struct.pack_into('<I', data, pos, int(rule_id))
+    return bytes(data)
+
+
+def set_challenge_rules(script, rules):
+    """Assign one rule per victory. First two commands start/retry round one."""
+    if rules is None or all(rule is None for rule in rules):
+        return script
+    if not 1 <= len(rules) <= 3:
+        raise ValueError('Il faut entre un et trois objectifs de défi.')
+    data=bytearray(script)
+    positions=[i+16 for i in range(len(data)-20) if data[i:i+8]==MATCH_PATTERN]
+    if len(positions)!=len(rules)+1:
+        raise ValueError('Nombre de manches inattendu dans le script de recrutement.')
+    for pos,rule in zip(positions,(rules[0],*rules)):
+        if rule is not None:
+            if int(rule) not in (21,22,23,24,25,26,29):
+                raise ValueError('Règle de défi non prise en charge.')
+            struct.pack_into('<I',data,pos,int(rule))
+    return bytes(data)
+
+
+def redirect_challenge_command(script, old, new):
+    """Replace all three 0x200C arguments, including the generated-team mode."""
+    data=bytearray(script)
+    old_raw=struct.pack('<III',*old)
+    new_raw=struct.pack('<III',*new)
+    positions=[i+8 for i in range(len(data)-20)
+               if data[i:i+8]==MATCH_PATTERN and data[i+8:i+20]==old_raw]
+    if not positions:raise ValueError('Commande de défi introuvable dans le script de recrutement.')
+    for offset in positions:data[offset:offset+12]=new_raw
+    return bytes(data)
+
+
+def challenge_command(key):
+    """Three arguments of the recruitment script's 0x200C command."""
+    commands=set(challenge_commands(key))
+    if len(commands)!=1:
+        raise ValueError(f"Commande de défi introuvable ou ambiguë dans la scène : {commands}")
+    return next(iter(commands))
+
+
+def challenge_commands(key):
+    """All match launches, including later victories and retry branches."""
     pkh = load(PK_ARCHIVES[1] + ".pkh")
     pkb = load(PK_ARCHIVES[1] + ".pkb")
     count = struct.unpack_from("<H", pkh, 0x16)[0]
     off, size = next(struct.unpack_from("<II", pkh, 0x34 + 12*i) for i in range(count)
                      if struct.unpack_from("<I", pkh, 0x30 + 12*i)[0] == key)
     d = ndspy.lz10.decompress(bytes(pkb[off:off+size]))
-    teams = {struct.unpack_from("<I", d, i + 8)[0] for i in range(len(d) - 12) if d[i:i+8] == MATCH_PATTERN}
-    teams = [t for t in teams if t in CHALLENGE_TEAM_KEYS]
-    if len(teams) != 1:
-        sys.exit(f"Equipe de defi introuvable ou ambigue dans la scene : {teams}")
-    return teams[0]
+    commands=[struct.unpack_from('<III',d,i+8) for i in range(len(d)-20)
+              if d[i:i+8]==MATCH_PATTERN]
+    if not commands:
+        raise ValueError('Commande de défi introuvable dans la scène.')
+    return commands
+
+
+def challenge_team(key):
+    return challenge_command(key)[0]
 
 
 def add_pk_block(base, template_key, new_key, transform=None):
@@ -209,7 +327,7 @@ def add_pk_block(base, template_key, new_key, transform=None):
     count = struct.unpack_from("<H", pkh, 0x16)[0]
     ents = [struct.unpack_from("<III", pkh, 0x30 + 12*i) for i in range(count)]
     if any(k == new_key for k, _, _ in ents):
-        sys.exit(f"{base}: cle {new_key:#x} deja presente.")
+        raise ValueError(f"{base}: clé {new_key:#x} déjà présente.")
     off, size = next((o, s) for k, o, s in ents if k == template_key)
     raw = bytes(pkb[off:off+size])
     if transform:
@@ -242,13 +360,16 @@ def restore():
 
 
 def apply():
+    # Fail before mutating any ROM file when the source save is absent.
+    if not SAVE_SRC.is_file():
+        raise ValueError(f"Sauvegarde source introuvable : {SAVE_SRC}. Choisis une sauvegarde existante dans les fichiers du projet.")
     ub = load(FILES[0])
     ids = [int.from_bytes(ub[k*UB+0x42:k*UB+0x44], "little") for k in range(len(ub)//UB)]
     if ids[NEW_INDEX]:
-        sys.exit(f"Slot {NEW_INDEX} deja utilise (ID {ids[NEW_INDEX]}).")
+        raise ValueError(f"Slot {NEW_INDEX} déjà utilisé (ID {ids[NEW_INDEX]}).")
     if NEW_ID in ids:
-        sys.exit(f"ID {NEW_ID} deja utilise.")
-    scene_index = ids.index(SCENE_TEMPLATE_ID)
+        raise ValueError(f"ID {NEW_ID} déjà utilisé.")
+    search_index = ids.index(SEARCH_TEMPLATE_ID or SCENE_TEMPLATE_ID)
     scene_key = SEARCH_KEY_BASE + SCENE_TEMPLATE_ID
     new_key = SEARCH_KEY_BASE + NEW_ID
 
@@ -265,7 +386,7 @@ def apply():
     save(FILES[5], no)
 
     sc = load(FILES[6])   # 1 octet par index : ecole/equipe d'appartenance (0 = aucune)
-    sc[NEW_INDEX] = sc[scene_index]
+    sc[NEW_INDEX] = sc[search_index]
     save(FILES[6], sc)
 
     for p in (FILES[1], FILES[4]):
@@ -285,9 +406,20 @@ def apply():
     save(FILES[2], st)
 
     sr = load(FILES[3])
-    ts = next(i for i in range(len(sr)//SR) if int.from_bytes(sr[i*SR+0x2A:i*SR+0x2C], "little") == SCENE_TEMPLATE_ID)
+    search_model=SEARCH_TEMPLATE_ID or SCENE_TEMPLATE_ID
+    ts = next(i for i in range(len(sr)//SR) if int.from_bytes(sr[i*SR+0x2A:i*SR+0x2C], "little") == search_model)
     o, t = USEARCH_SLOT*SR, ts*SR
-    sr[o:o+0x10] = enc(NEW_SHORT_NAME, 16)
+    existing={bytes(sr[i*SR:i*SR+16]).split(b'\0')[0].lower()
+              for i in range(len(sr)//SR) if i!=USEARCH_SLOT}
+    search_name=NEW_SEARCH_NAME or NEW_SHORT_NAME
+    if enc(search_name,16).split(b'\0')[0].lower() in existing:
+        search_name=NEW_FULL_NAME
+    search_bytes=enc(search_name,16).split(b'\0')[0].lower()
+    if search_bytes in existing:
+        raise ValueError(f"Le nom de recherche « {search_name} » existe déjà chez Hillman. Choisis un nom de recherche distinct.")
+    if search_name!=NEW_SHORT_NAME:
+        print(f"  nom distinct chez Hillman : {search_name} (nom affiché du joueur : {NEW_SHORT_NAME})")
+    sr[o:o+0x10] = enc(search_name, 16)
     sr[o+0x10:o+0x20] = enc(NEW_FULL_NAME, 16)
     sr[o+0x20:o+0x34] = sr[t+0x20:t+0x34]          # flag + conditions (zone, code d'action...) du modele de scene
     sr[o+0x28:o+0x2A] = ELEMENT.to_bytes(2, "little")
@@ -298,19 +430,40 @@ def apply():
     rows = [bytes(sr[i*SR:(i+1)*SR]) for i in range(len(sr)//SR)]
     entry = rows.pop(USEARCH_SLOT)
     short = lambda r: r[:0x10].split(b"\0")[0].lower()
-    dest = next(i for i in range(FIRST_SORTED_USEARCH, len(rows)) if short(rows[i]) > NEW_SHORT_NAME.lower().encode())
+    dest = next(i for i in range(FIRST_SORTED_USEARCH, len(rows)) if short(rows[i]) > search_bytes)
     rows.insert(dest, entry)
     sr[:] = b"".join(rows)
     print(f"  entree usearch {USEARCH_SLOT} deplacee en {dest} (entre {short(rows[dest-1])!r} et {short(rows[dest+1])!r})")
     save(FILES[3], sr)
 
     add_pk_block(PK_ARCHIVES[0], scene_key, new_key, transform=lambda d: rewrite_texts(d, NEW_TEXTS))
-    add_pk_block(PK_ARCHIVES[1], scene_key, new_key)
-    join_team(challenge_team(scene_key), NEW_ID)
+    script_commands=challenge_commands(scene_key)
+    script_teams={command[0] for command in script_commands}
+    if len(script_teams)!=1:
+        raise ValueError('La scène utilise plusieurs équipes de défi différentes.')
+    script_team=next(iter(script_teams))
+    donor_key=SEARCH_KEY_BASE+(SEARCH_TEMPLATE_ID or SCENE_TEMPLATE_ID)
+    donor_command=challenge_command(donor_key)
+    template_team=CHALLENGE_TEAM_TEMPLATE_OVERRIDE or donor_command[0]
+    if template_team not in CHALLENGE_TEAM_KEYS:
+        raise ValueError(f"Le lieu de recrutement utilise l'équipe spéciale {script_team}. Choisis un modèle d'équipe de défi native (101 à 270).")
+    if donor_command[1]!=0:
+        raise ValueError(f"Le modèle de défi {SEARCH_TEMPLATE_ID} utilise une équipe générée, pas une équipe native.")
+    own_team=create_challenge_team(template_team,NEW_ID)
+    if len(set(script_commands))==1:
+        # Keep the existing one-victory path, including generated-team modes.
+        transform=lambda data:set_challenge_rules(redirect_challenge_command(data,script_commands[0],(own_team,donor_command[1],donor_command[2])), CHALLENGE_RULE_IDS if CHALLENGE_RULE_IDS is not None else [CHALLENGE_RULE_ID])
+    else:
+        if any(mode!=0 for _,mode,_ in script_commands):
+            raise ValueError('Le modèle à plusieurs défis doit utiliser une équipe native.')
+        # Later wins have distinct context IDs. Preserve those progression flags.
+        transform=lambda data:set_challenge_rules(redirect_challenge_team(data,script_team,own_team), CHALLENGE_RULE_IDS if CHALLENGE_RULE_IDS is not None else [CHALLENGE_RULE_ID]*(len(script_commands)-1))
+    add_pk_block(PK_ARCHIVES[1], scene_key, new_key,transform=transform)
+    print(f"  équipe de défi native : {own_team} (modèle {template_team}, joueur {NEW_ID} ajouté)")
 
     sav = bytearray(SAVE_SRC.read_bytes())
     if not crc_ok(sav):
-        sys.exit("Save source invalide.")
+        raise ValueError("Sauvegarde source invalide.")
     base = TABLES["A"]
     sav[base + (NEW_INDEX >> 3)] |= 1 << (NEW_INDEX & 7)
     fix_crcs(sav)

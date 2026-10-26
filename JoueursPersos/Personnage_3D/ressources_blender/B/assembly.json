@@ -1,0 +1,92 @@
+{
+  "parts": {
+    "coiffure": {
+      "glb": "C:\\Users\\User\\Documents\\ie2-modding\\JoueursPersos\\Personnage_3D\\ressources_blender\\B\\coiffure\\blender\\pbh00000100.glb",
+      "transform": [
+        [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ]
+      ]
+    },
+    "visage": {
+      "glb": "C:\\Users\\User\\Documents\\ie2-modding\\JoueursPersos\\Personnage_3D\\ressources_blender\\B\\visage\\blender\\pbf00051600.glb",
+      "transform": [
+        [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0,
+          19.38623046875
+        ],
+        [
+          0.0,
+          0.0,
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ]
+      ]
+    },
+    "gabarit": {
+      "glb": "C:\\Users\\User\\Documents\\ie2-modding\\JoueursPersos\\Personnage_3D\\ressources_blender\\B\\gabarit\\blender\\pbb000000.glb",
+      "transform": [
+        [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ]
+      ]
+    }
+  },
+  "target": "C:\\Users\\User\\Documents\\ie2-modding\\JoueursPersos\\Personnage_3D\\Personnage_B.blend"
+}

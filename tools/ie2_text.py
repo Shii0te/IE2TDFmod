@@ -35,3 +35,16 @@ def decode_ie2_text(raw: bytes) -> str:
             i += 1
         i += 1
     return "".join(out).strip()
+
+
+def encode_field_text(text: str) -> bytes:
+    """Champ de fiche : aucun caractère perdu silencieusement."""
+    out=bytearray()
+    punctuation={'’':"'",'‘':"'",'–':'-','—':'-','…':'...','\u00a0':' '}
+    for original in text:
+        replacement=punctuation.get(original,_FALLBACK.get(original,original))
+        for char in replacement:
+            if char in IE2_ENCODE_MAP:out.append(IE2_ENCODE_MAP[char])
+            elif 0x20<=ord(char)<=0x7e or char=='\n':out.append(ord(char))
+            else:raise ValueError(f"Le caractère {original!r} n’est pas pris en charge par le jeu. Remplace-le dans le texte du joueur.")
+    return bytes(out)

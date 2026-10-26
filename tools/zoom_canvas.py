@@ -12,12 +12,13 @@ IMG_W, IMG_H = 256, 256
 
 
 class ZoomCanvas(tk.Canvas):
-    def __init__(self, parent, redraw, view_w=384, view_h=384, max_zoom=8.0, **kw):
+    def __init__(self, parent, redraw, view_w=384, view_h=384, max_zoom=8.0, image_size=(256,256), **kw):
         super().__init__(parent, width=view_w, height=view_h, bg="#252526",
                          highlightthickness=1, cursor="crosshair", **kw)
         self.redraw = redraw
         self.vw, self.vh = view_w, view_h
-        self.base = view_w / IMG_W
+        self.image_w, self.image_h = image_size
+        self.base = view_w / self.image_w
         self.max_zoom = max_zoom
         self.zoom = 1.0
         self.vx = self.vy = 0.0
@@ -47,8 +48,8 @@ class ZoomCanvas(tk.Canvas):
 
     def _clamp(self):
         s = self.scale
-        self.vx = min(max(self.vx, 0.0), max(0.0, IMG_W - self.vw / s))
-        self.vy = min(max(self.vy, 0.0), max(0.0, IMG_H - self.vh / s))
+        self.vx = min(max(self.vx, 0.0), max(0.0, self.image_w - self.vw / s))
+        self.vy = min(max(self.vy, 0.0), max(0.0, self.image_h - self.vh / s))
 
     # --- zoom / pan -------------------------------------------------------
     def _on_wheel(self, e):
@@ -93,7 +94,7 @@ class ZoomCanvas(tk.Canvas):
         ttk.Button(bar, text="Réinit.", command=self.reset_view).pack(side="left")
         self.lbl_zoom = ttk.Label(bar, text="Zoom ×1.0", font=("Segoe UI", 8))
         self.lbl_zoom.pack(side="left", padx=8)
-        ttk.Label(bar, text="(molette = zoom, clic droit = déplacer)", font=("Segoe UI", 8)).pack(side="left")
+        ttk.Label(bar, text="Molette : zoom", font=("Segoe UI", 8)).pack(side="left")
         return bar
 
     # --- dessin -----------------------------------------------------------
@@ -126,17 +127,28 @@ class ZoomCanvas(tk.Canvas):
 class ScrollFrame(ttk.Frame):
     """Cadre defilant (molette quand la souris est dessus) ; ajouter les widgets dans `.body`."""
 
-    def __init__(self, parent):
+    def __init__(self, parent, autohide=False):
         super().__init__(parent)
-        self.canvas = tk.Canvas(self, highlightthickness=0, borderwidth=0)
+        self.canvas = tk.Canvas(self, highlightthickness=0, borderwidth=0, bg="#ffffff")
         self.vbar = ttk.Scrollbar(self, orient="vertical", command=self.canvas.yview)
         self.canvas.configure(yscrollcommand=self.vbar.set)
         self.vbar.pack(side="right", fill="y")
         self.canvas.pack(side="left", fill="both", expand=True)
         self.body = ttk.Frame(self.canvas)
         self._win = self.canvas.create_window((0, 0), window=self.body, anchor="nw")
-        self.body.bind("<Configure>", lambda e: self.canvas.configure(scrollregion=self.canvas.bbox("all")))
-        self.canvas.bind("<Configure>", lambda e: self.canvas.itemconfigure(self._win, width=e.width))
+        def update_region(event=None):
+            self.canvas.configure(scrollregion=self.canvas.bbox("all"))
+            if autohide:
+                if self.body.winfo_reqheight()>self.canvas.winfo_height()+1:
+                    if not self.vbar.winfo_manager():
+                        self.vbar.pack(side="right",fill="y",before=self.canvas)
+                else:
+                    self.vbar.pack_forget()
+        def resize(event):
+            self.canvas.itemconfigure(self._win,width=event.width)
+            update_region()
+        self.body.bind("<Configure>",update_region)
+        self.canvas.bind("<Configure>",resize)
         self.bind("<Enter>", lambda e: self.canvas.bind_all("<MouseWheel>", self._wheel))
         self.bind("<Leave>", lambda e: self.canvas.unbind_all("<MouseWheel>"))
 

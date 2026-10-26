@@ -1,14 +1,18 @@
 """
-IE2 Mod Studio v6 — Projets validés, compilation transactionnelle et multi-maps.
+IE2 Mod Studio v7.1 — Projets validés, compilation transactionnelle et multi-maps.
 
 Le Studio regroupe la création de joueurs, l'import de maps 3D, les minimaps,
 les connexions, les défis et les PNJ dans une file de projet enregistrable.
-La v6 valide les fichiers avant compilation, conserve plusieurs maps dans une
+Le Studio valide les fichiers avant compilation, conserve plusieurs maps dans une
 même ROM et ne remplace la dernière ROM valide qu'après un succès complet.
 """
 from __future__ import annotations
 
 import json
+import base64
+import binascii
+import io
+import math
 import os
 import queue
 import re
@@ -18,10 +22,11 @@ import subprocess
 import sys
 import threading
 import traceback
+import zipfile
 import tkinter as tk
 import customtkinter as ctk
 from pathlib import Path
-from tkinter import filedialog, messagebox, scrolledtext, ttk
+from tkinter import colorchooser, filedialog, messagebox, scrolledtext, ttk
 from typing import Any
 
 import minimap_ds
@@ -38,6 +43,13 @@ import add_map_npc
 import create_npc_character
 import free_npc_slots
 import fix_test_minimap
+import worldmap_destination
+import player_profile
+import player_package
+import recruitment_challenges
+import stat_generator
+from restore_hokkaido_exit import restore_stale_hokkaido_exit
+from studio_map_preview import MapPreview, calculate_calibration, draw_facing
 from ie2_text import IE2_DECODE_MAP
 from zoom_canvas import ScrollFrame, ZoomCanvas
 
@@ -166,7 +178,7 @@ def decode_face_64(d: bytes) -> Image.Image:
 def decode_spr_frame0(d: bytes, pal_bytes: bytes) -> tuple[Image.Image, int, int]:
     pal = bgr555_to_rgba_lut(pal_bytes)
     tbl_off = 0x20 + struct.unpack_from("<I", d, 0x24)[0]
-    f0_off = 0x20 + struct.unpack_from("<I", d, tbl_off + 8)[0]
+    f0_off = 0x20 + struct.unpack_from("<I", d, tbl_off + 4)[0]
     w, h = struct.unpack_from("<hh", d, f0_off + 4)
     ox, oy = struct.unpack_from("<hh", d, f0_off + 12)
     tile_base = struct.unpack_from("<I", d, 12)[0]
@@ -217,6 +229,9 @@ class GameDatabase:
     def __init__(self):
         self.characters: list[CharacterInfo] = []
         self.locations: list[tuple[int, str]] = []
+        self.location_details={}
+        self.team_levels={}
+        self.school_choices=[('Comme le modèle de recrutement',None)]
         self.moves: list[tuple[int, str]] = []
         self.fac_entries: dict[int, tuple[int, int]] = {}
         self.fac_pkb: bytes = b""
@@ -234,7 +249,14 @@ class GameDatabase:
         if not ROM_ORIG.exists():
             return
         rom = ndspy.rom.NintendoDSRom.fromFile(str(ROM_ORIG))
+        team_header=bytes(rom.getFileByName('data_iz/logic/fr/team.pkh'))
+        team_body=bytes(rom.getFileByName('data_iz/logic/fr/team.pkb'))
+        team_count=struct.unpack_from('<H',team_header,0x16)[0]
+        self.team_levels={struct.unpack_from('<I',team_header,0x30+4*i)[0]:
+                          tuple(team_body[i*add_character.TEAM_RECORD+0x36:i*add_character.TEAM_RECORD+0x3a])
+                          for i in range(team_count)}
         ub = bytes(rom.getFileByName("data_iz/logic/fr/unitbase.dat"))
+        self.unitbase=ub
         sr = bytes(rom.getFileByName("data_iz/logic/fr/usearch.dat"))
         cmd = bytes(rom.getFileByName("data_iz/logic/fr/command.dat"))
         cstr = bytes(rom.getFileByName("data_iz/logic/fr/command.STR"))
@@ -357,6 +379,14 @@ class GameDatabase:
             return out
 
         self.locations.clear()
+        self.location_details.clear()
+        from separate_custom_map import raw_entries,plain
+        from add_map_travel_exit import fields_offset
+        scene_entries=raw_entries(rom,fix_test_minimap.EVE)
+        school_file=bytes(rom.getFileByName('data_iz/logic/fr/schinfo.dat'))
+        school_names=[(decode_ie2_text(school_file[i:i+40]),i//48) for i in range(0,min(len(school_file),256*48),48)]
+        empty_school=next((index for name,index in school_names if not name),0)
+        self.school_choices=[('Comme le modèle de recrutement',None),('Aucune école',empty_school)]+[(f'{name} ({index})',index) for name,index in school_names if name]
         if 0x15EF793 in evet_ents:
             ref_sig = [(t, n) for t, n, _ in read_evet_records(0x15EF793) if t == 1]
             seen_places = set()
@@ -383,10 +413,54 @@ class GameDatabase:
                 sig_place = (zone_name, place_desc)
                 if pid in (898, 979) or sig_place not in seen_places:
                     seen_places.add(sig_place)
-                    self.locations.append(
-                        (pid, f"📍 {zone_name} — {place_desc} (modèle : {short_n}, ID {pid})")
-                    )
+                    map_name=next((value for _,_,value in recs if re.fullmatch(r'mr\d\d[a-z]\d\d',value)),None)
+                    if map_name:
+                        geographic={1:'Tokyo',2:'Tokyo',3:'Tokyo',7:'Tokyo',8:'Tokyo',9:'Nara',10:'Hokkaïdo',11:'Kyoto',12:'Ehime',13:'Osaka',14:'Fukuoka',15:'Okinawa',16:'Mont Fuji'}
+                        zone_name=geographic.get(int(map_name[2:4]),zone_name)
+                    position=None
+                    if key in scene_entries:
+                        data=plain(scene_entries[key])
+                        for rid,off,size,op in fix_test_minimap.records(data):
+                            if op==0x305A and data[off+6]>=5:
+                                start=fields_offset(data[off:off+size])
+                                if struct.unpack_from('<I',data,off+start)[0]==65551:
+                                    position=tuple(value/4096 for value in struct.unpack_from('<3i',data,off+start+8))
+                    self.location_details[pid]=dict(map=map_name,position=position,region=zone_name,hint=place_desc)
+                    self.locations.append((pid,f"📍 {zone_name} — {place_desc} (modèle : {short_n}, ID {pid})"))
 
+        self.locations.sort(key=lambda value:value[1].casefold())
+        # Some recruitment scripts refer to special generated teams (495-498),
+        # absent from team.dat. Keep their exact encounter location while using
+        # a real challenge team from the nearest compatible location.
+        native=[]
+        for pid,_ in self.locations:
+            key=add_character.SEARCH_KEY_BASE+pid
+            if key not in scene_entries:
+                continue
+            data=plain(scene_entries[key])
+            teams={struct.unpack_from('<I',data,i+8)[0] for i in range(len(data)-12)
+                   if data[i:i+8]==add_character.MATCH_PATTERN}
+            if len(teams)!=1:
+                continue
+            team=next(iter(teams))
+            info=self.location_details[pid]
+            info['script_team']=team
+            if team in add_character.CHALLENGE_TEAM_KEYS:
+                info['challenge_team_template']=team
+                info['search_model_id']=pid
+                native.append((pid,info))
+        for pid,info in self.location_details.items():
+            if 'challenge_team_template' in info or not native:
+                continue
+            x=info.get('position')
+            def distance(candidate):
+                y=candidate[1].get('position')
+                return (x[0]-y[0])**2+(x[2]-y[2])**2 if x and y else float('inf')
+            closest_id,closest=min(native,key=lambda c:(c[1].get('map')!=info.get('map'),
+                                               c[1].get('region')!=info.get('region'),
+                                               distance(c),c[0]))
+            info['challenge_team_template']=closest['challenge_team_template']
+            info['search_model_id']=closest_id
         self.loaded = True
 
     # ---- Tenues : table data_iz/logic/wearset.dat (484 lignes de 12 octets) -------------------------------------
@@ -397,19 +471,24 @@ class GameDatabase:
     def _load_wear(self, rom):
         ws = bytes(rom.getFileByName("data_iz/logic/wearset.dat"))
         sch = bytes(rom.getFileByName("data_iz/logic/fr/schinfo.dat"))
-        names = [decode_ie2_text(sch[i * 12:(i + 1) * 12]) for i in range(len(sch) // 12)]
+        names = [decode_ie2_text(sch[i * 48:i * 48 + 40]) for i in range(len(sch) // 48)]
 
         def school(team: int) -> str:
-            a = team * 4
+            a = team
             if a >= len(names) or not names[a]:
                 return f"Équipe {team}"
-            return (names[a] + (names[a + 1] if a + 1 < len(names) and len(names[a + 1]) <= 3 else "")).strip()
+            return names[a]
 
         self.wear_rows = [
             {"row": i, "team": ws[i * 12], "school": school(ws[i * 12]), "group": ws[i * 12 + 4],
-             "pal": struct.unpack_from("<H", ws, i * 12 + 6)[0]}
+             "pal": struct.unpack_from("<H", ws, i * 12 + 6)[0], "model_group": ws[i * 12 + 8]}
             for i in range(len(ws) // 12)
         ]
+        self.body_model_keys={}
+        for bank in ('pbb','psb'):
+            header=bytes(rom.getFileByName(f'data_iz/model/char/{bank}.pkh'))
+            count=struct.unpack_from('<H',header,0x16)[0]
+            self.body_model_keys[bank]={struct.unpack_from('<I',header,0x30+12*i)[0] for i in range(count)}
 
     def wear_label(self, row: int) -> str:
         if 0 <= row < len(self.wear_rows):
@@ -643,7 +722,7 @@ class OutfitPicker(tk.Toplevel):
 class ImportProjectDialog(tk.Toplevel):
     """Choix des elements d'un projet a charger, et du mode : remplacer le projet courant ou y ajouter."""
 
-    KIND_LABEL = {"map": "🗺️ Map", "npc": "🚶 PNJ", "npc_remove": "🗑 Retrait PNJ", "player": "⚽ Joueur"}
+    KIND_LABEL = {"worldmap": "🌍 Destination", "map": "🗺️ Map", "npc": "🚶 PNJ", "npc_remove": "🗑 Retrait PNJ", "player": "⚽ Joueur"}
 
     def __init__(self, parent: tk.Widget, items: list[dict], has_current: bool, file_name: str, on_done):
         super().__init__(parent)
@@ -721,13 +800,14 @@ class CharacterGridPicker(tk.Toplevel):
     PAGE_SIZE = 48
     COLS = 6
 
-    def __init__(self, parent: tk.Widget, db: GameDatabase, title: str, default_mode: str, on_select):
+    def __init__(self, parent: tk.Widget, db: GameDatabase, title: str, default_mode: str, on_select, unique_shapes=False):
         super().__init__(parent)
         self.title(title)
         self.geometry("900x650")
         self.minsize(800, 540)
         self.db = db
         self.on_select = on_select
+        self.unique_shapes=unique_shapes
         self.filtered: list[CharacterInfo] = list(db.characters)
         self.page = 0
 
@@ -799,8 +879,11 @@ class CharacterGridPicker(tk.Toplevel):
         q = self.var_search.get().strip().lower()
         el = self.var_elem.get()
         res = []
+        seen_shapes=set()
         for ch in self.db.characters:
             if el != "Tous" and ch.elem_label != el:
+                continue
+            if self.unique_shapes and self.db.is_full_sprite(ch):
                 continue
             if q and (
                 q not in ch.full_name.lower()
@@ -809,6 +892,9 @@ class CharacterGridPicker(tk.Toplevel):
                 and q not in str(ch.index)
             ):
                 continue
+            if self.unique_shapes:
+                if ch.spr_id in seen_shapes:continue
+                seen_shapes.add(ch.spr_id)
             res.append(ch)
         self.filtered = res
         self.page = 0
@@ -834,7 +920,8 @@ class CharacterGridPicker(tk.Toplevel):
         subset = self.filtered[start:start + self.PAGE_SIZE]
         mode = "body" if "Mini-Corps" in self.var_mode.get() else "face"
 
-        self.lbl_count.config(text=f"{total} personnages affichés (sur {len(self.db.characters)} dans la ROM)")
+        noun='coiffures' if self.unique_shapes else 'personnages'
+        self.lbl_count.config(text=f"{total} {noun} affichés")
         self.lbl_page.config(text=f"Page {self.page + 1} / {max_page}")
 
         for c in range(self.COLS):
@@ -869,9 +956,305 @@ class CharacterGridPicker(tk.Toplevel):
         self.destroy()
 
 
-def find_next_free_character_slot() -> tuple[int, int, int]:
-    ub_path = EXTRACTED / "data_iz/logic/fr/unitbase.dat"
-    sr_path = EXTRACTED / "data_iz/logic/fr/usearch.dat"
+class HeadPaletteEditor(tk.Toplevel):
+    """Reuse a native animated sprite shape and edit its 15 visible colors."""
+    def __init__(self,parent,db,source,on_select,shape=None,palette=None,colors=None):
+        super().__init__(parent)
+        self.title('Coiffure et couleurs 2D')
+        self.geometry('780x640')
+        self.minsize(660,540)
+        self.transient(parent.winfo_toplevel())
+        self.db=db
+        self.on_select=on_select
+        self.source=source
+        self.shape=shape if shape is not None else source.spr_id
+        self.palette_source=palette if palette is not None else source.pal_id
+        self.custom_colors=list(colors) if colors else None
+        self.palette_labels={}
+        top=ttk.Frame(self,padding=10)
+        top.pack(fill='x')
+        self.lbl_shape=ttk.Label(top,text='')
+        self.lbl_shape.pack(side='left',fill='x',expand=True)
+        ttk.Button(top,text='Choisir une coiffure…',command=self._pick_shape).pack(side='right')
+        preset=ttk.Frame(self,padding=(10,0,10,6))
+        preset.pack(fill='x')
+        ttk.Label(preset,text='Couleurs existantes pour cette coiffure :').pack(anchor='w')
+        self.var_preset=tk.StringVar()
+        self.cb_preset=ttk.Combobox(preset,textvariable=self.var_preset,state='readonly')
+        self.cb_preset.pack(fill='x')
+        self.cb_preset.bind('<<ComboboxSelected>>',self._select_preset)
+        body=ttk.Frame(self,padding=10)
+        body.pack(fill='both',expand=True)
+        self.lbl_atlas=tk.Label(body,bg='#202838',relief='solid',bd=1,cursor='hand2')
+        self.lbl_atlas.pack(side='left',padx=(0,14),anchor='n')
+        self.lbl_atlas.bind('<Button-1>',self._click_pixel)
+        right=ttk.Frame(body)
+        right.pack(side='left',fill='both',expand=True)
+        ttk.Label(right,text='Palette de la tête',font=('Segoe UI',10,'bold')).pack(anchor='w')
+        ttk.Label(right,text='Clique directement sur les cheveux ou la peau dans l’aperçu, ou choisis une case de couleur. Le changement s’applique à toutes les directions et animations.',wraplength=290).pack(anchor='w',pady=(3,8))
+        self.swatches=ttk.Frame(right)
+        self.swatches.pack(anchor='w')
+        self.buttons=[]
+        for index in range(15):
+            button=tk.Button(self.swatches,text=f'{index+1:02d}',width=6,command=lambda i=index:self._choose_color(i))
+            button.grid(row=index//3,column=index%3,padx=3,pady=3)
+            self.buttons.append(button)
+        ttk.Button(right,text='Reprendre les couleurs d’origine',command=self._reset_colors).pack(anchor='w',pady=(10,0))
+        footer=ttk.Frame(self,padding=10)
+        footer.pack(fill='x')
+        ttk.Button(footer,text='Annuler',command=self.destroy).pack(side='right',padx=(5,0))
+        ttk.Button(footer,text='Utiliser cette tête',command=self._save).pack(side='right')
+        self._update_presets()
+        self.grab_set()
+
+    def _native_colors(self):
+        raw=self.db.pph_map.get(self.palette_source) or self.db.pph_map.get(self.shape)
+        if raw is None:raise ValueError('Palette de tête introuvable.')
+        lut=bgr555_to_rgba_lut(raw)
+        return ['#%02x%02x%02x'%tuple(int(v) for v in lut[i][:3]) for i in range(1,16)]
+
+    def _update_presets(self):
+        choices={}
+        for ch in self.db.characters:
+            if ch.spr_id==self.shape and ch.pal_id in self.db.pph_map:
+                choices.setdefault(ch.pal_id,ch.full_name)
+        if self.palette_source in self.db.pph_map:
+            choices.setdefault(self.palette_source,'Palette actuelle')
+        self.palette_labels={f'{name} — palette {key}':key for key,name in sorted(choices.items())}
+        self.cb_preset.configure(values=list(self.palette_labels))
+        self.var_preset.set(next((label for label,key in self.palette_labels.items() if key==self.palette_source),'') )
+        self.lbl_shape.configure(text=f'Coiffure : {self.source.full_name} · forme {self.shape}')
+        self._refresh()
+
+    def _select_preset(self,event=None):
+        self.palette_source=self.palette_labels[self.var_preset.get()]
+        self.custom_colors=None
+        self._refresh()
+
+    def _pick_shape(self):
+        CharacterGridPicker(self,self.db,'Choisir une coiffure 2D','body',self._set_shape,unique_shapes=True)
+
+    def _set_shape(self,ch):
+        self.source=ch
+        self.shape=ch.spr_id
+        self.palette_source=ch.pal_id
+        self.custom_colors=None
+        self._update_presets()
+        self.grab_set()
+
+    def _choose_color(self,index):
+        colors=self.custom_colors or self._native_colors()
+        _,value=colorchooser.askcolor(color=colors[index],parent=self,title=f'Couleur {index+1}')
+        if value:
+            self.custom_colors=list(colors)
+            self.custom_colors[index]=value.lower()
+            self._refresh()
+
+    def _reset_colors(self):
+        self.custom_colors=None
+        self._refresh()
+
+    def _click_pixel(self,event):
+        if not hasattr(self,'_frame_data'):return
+        x=event.x//self._preview_scale
+        y=event.y//self._preview_scale
+        column,row=x//self._cell,y//self._cell
+        index=row*self._columns+column
+        if index>=len(self._frames):return
+        _,w,h,offset=self._frames[index]
+        px,py=x%self._cell,y%self._cell
+        if px>=w or py>=h:return
+        n=py*w+px
+        color_index=(self._frame_data[offset+n//2]>>(4*(n%2)))&15
+        if color_index:self._choose_color(color_index-1)
+
+    def _refresh(self):
+        from character_sprite_import import _frames, _layout, render_block_atlas
+        colors=self.custom_colors or self._native_colors()
+        raw=self.db.pph_map.get(self.palette_source) or self.db.pph_map.get(self.shape)
+        values=[]
+        for value in colors:
+            r,g,b=(int(value[i:i+2],16) for i in (1,3,5))
+            values.append(((r*31+127)//255)|(((g*31+127)//255)<<5)|(((b*31+127)//255)<<10))
+        palette=raw[:2]+struct.pack('<15H',*values)
+        key=next((k for k in (self.shape*100,self.shape*100+50) if k in self.db.pch_entries),None)
+        if key is None:raise ValueError('Sprite de tête introuvable.')
+        offset,size=self.db.pch_entries[key]
+        data=ndspy.lz10.decompress(self.db.pch_pkb[offset:offset+size])
+        atlas,_=render_block_atlas(data,palette)
+        self._frame_data=data
+        self._frames=_frames(data)
+        self._cell,self._columns,_=_layout(self._frames)
+        self._preview_scale=max(1,min(2,384//atlas.width,384//atlas.height))
+        if self._preview_scale>1:
+            atlas=atlas.resize((atlas.width*self._preview_scale,atlas.height*self._preview_scale),Image.Resampling.NEAREST)
+        photo=ImageTk.PhotoImage(atlas)
+        self.lbl_atlas.configure(image=photo)
+        self.lbl_atlas.image=photo
+        for button,color in zip(self.buttons,colors):button.configure(bg=color,activebackground=color)
+
+    def _save(self):
+        self.on_select(self.shape,self.palette_source,self.custom_colors,self.source.full_name)
+        self.destroy()
+
+
+class ImagePreparationDialog(tk.Toplevel):
+    """Preview the actual DS-sized, 15-color image before accepting it."""
+    def __init__(self,parent,path,size,on_accept):
+        super().__init__(parent)
+        self.title(f'Préparer une image {size}×{size}')
+        self.geometry('790x650')
+        self.minsize(700,600)
+        self.transient(parent.winfo_toplevel())
+        self.source_path=Path(path)
+        with Image.open(path) as opened:self.source=opened.convert('RGBA')
+        self.size=size
+        self.on_accept=on_accept
+        self.prepared=None
+        self.canvas_for_palette=None
+        self.palette_candidates=[]
+        self.selected_palette=[]
+        self.palette_settings=None
+        self.var_remove_white=tk.BooleanVar(value=all(min(self.source.getpixel(point)[:3])>=240
+                                                 for point in ((0,0),(self.source.width-1,0),(0,self.source.height-1),(self.source.width-1,self.source.height-1))))
+        self.var_method=tk.StringVar(value='details')
+        self.var_margin=tk.IntVar(value=2)
+        top=ttk.Frame(self,padding=10)
+        top.pack(fill='x')
+        ttk.Label(top,text=f'Source : {self.source.width}×{self.source.height} → {size}×{size}',font=('Segoe UI',10,'bold')).pack(anchor='w')
+        ttk.Checkbutton(top,text='Retirer le fond blanc connecté aux bords',variable=self.var_remove_white,command=self._refresh).pack(anchor='w',pady=(5,0))
+        methods=ttk.Frame(top)
+        methods.pack(anchor='w',pady=(5,0))
+        ttk.Label(methods,text='Réduction :').pack(side='left',padx=(0,8))
+        ttk.Radiobutton(methods,text='Détails',value='details',variable=self.var_method,command=self._refresh).pack(side='left')
+        ttk.Radiobutton(methods,text='Pixels nets',value='pixels',variable=self.var_method,command=self._refresh).pack(side='left',padx=(10,0))
+        margin_row=ttk.Frame(top)
+        margin_row.pack(anchor='w',pady=(5,0))
+        ttk.Label(margin_row,text='Marge :').pack(side='left')
+        tk.Scale(margin_row,from_=0,to=10,orient='horizontal',variable=self.var_margin,command=lambda *_:self._refresh(),length=180).pack(side='left')
+        preview=ttk.Frame(self,padding=10)
+        preview.pack(fill='both',expand=True)
+        left=ttk.Frame(preview)
+        left.pack(side='left',anchor='n',padx=(0,15))
+        ttk.Label(left,text='Image source').pack(anchor='w')
+        self.lbl_source=tk.Label(left,bg='#e0e0e0')
+        self.lbl_source.pack(anchor='w')
+        right=ttk.Frame(preview)
+        right.pack(side='left',anchor='n')
+        ttk.Label(right,text='Résultat avec la palette du jeu').pack(anchor='w')
+        self.lbl_result=tk.Label(right,bg='#e0e0e0')
+        self.lbl_result.pack(anchor='w')
+        self.lbl_actual=tk.Label(right,bg='#e0e0e0')
+        self.lbl_actual.pack(anchor='w',pady=(8,0))
+        ttk.Label(right,text='Couleurs à garder (15 maximum)').pack(anchor='w',pady=(10,2))
+        self.palette_frame=ttk.Frame(right)
+        self.palette_frame.pack(anchor='w')
+        ttk.Button(right,text='Choix automatique',command=self._reset_palette).pack(anchor='w',pady=(5,0))
+        self.var_status=tk.StringVar(value='')
+        ttk.Label(self,textvariable=self.var_status,wraplength=690).pack(anchor='w',padx=10)
+        footer=ttk.Frame(self,padding=10)
+        footer.pack(fill='x')
+        ttk.Button(footer,text='Exporter le PNG pour retouche…',command=self._export_png).pack(side='left')
+        ttk.Button(footer,text='Annuler',command=self.destroy).pack(side='right',padx=(5,0))
+        self.btn_accept=ttk.Button(footer,text='Utiliser ce résultat',command=self._accept)
+        self.btn_accept.pack(side='right')
+        self._show_source()
+        self._refresh()
+        self.grab_set()
+
+    @staticmethod
+    def _on_checker(image,size):
+        width,height=image.size
+        background=Image.new('RGBA',(width,height),(245,245,245,255))
+        for y in range(0,height,8):
+            for x in range(0,width,8):
+                if (x//8+y//8)%2:background.paste((215,215,215,255),(x,y,min(x+8,width),min(y+8,height)))
+        background.alpha_composite(image)
+        return background.resize(size,Image.Resampling.NEAREST)
+
+    def _show_source(self):
+        image=self.source.copy()
+        image.thumbnail((280,280),Image.Resampling.LANCZOS)
+        photo=ImageTk.PhotoImage(self._on_checker(image,image.size))
+        self.lbl_source.configure(image=photo)
+        self.lbl_source.image=photo
+
+    def _refresh(self):
+        from character_image_prepare import apply_selected_colors, candidate_colors, resized_canvas
+        try:
+            settings=(self.var_margin.get(),self.var_remove_white.get(),self.var_method.get())
+            if settings!=self.palette_settings:
+                self.canvas_for_palette=resized_canvas(self.source,self.size,margin=settings[0],
+                                                        remove_white=settings[1],method=settings[2])
+                self.palette_candidates=candidate_colors(self.canvas_for_palette)
+                self.selected_palette=self.palette_candidates[:15]
+                self.palette_settings=settings
+            self.prepared=apply_selected_colors(self.canvas_for_palette,self.selected_palette)
+            for child in self.palette_frame.winfo_children():child.destroy()
+            for index,color in enumerate(self.palette_candidates):
+                kept=color in self.selected_palette
+                button=tk.Button(self.palette_frame,text='✓' if kept else '×',width=3,height=1,
+                                 bg='#%02x%02x%02x'%color,
+                                 fg='white' if sum(color)<380 else 'black',
+                                 relief='sunken' if kept else 'raised',
+                                 command=lambda chosen=color:self._toggle_palette_color(chosen))
+                button.grid(row=index//8,column=index%8,padx=2,pady=2)
+            large=self._on_checker(self.prepared,(256,256))
+            actual=self._on_checker(self.prepared,(self.size,self.size))
+            photo=ImageTk.PhotoImage(large)
+            small=ImageTk.PhotoImage(actual)
+            self.lbl_result.configure(image=photo)
+            self.lbl_result.image=photo
+            self.lbl_actual.configure(image=small)
+            self.lbl_actual.image=small
+            self.var_status.set(f'{len(self.selected_palette)}/15 couleurs gardées parmi {len(self.palette_candidates)} proposées. Cliquez pour garder ou retirer une couleur ; les pixels utilisent la couleur gardée la plus proche.')
+            self.btn_accept.configure(state='normal')
+        except ValueError as exc:
+            self.prepared=None
+            self.var_status.set(str(exc))
+            self.btn_accept.configure(state='disabled')
+
+    def _toggle_palette_color(self,color):
+        if color in self.selected_palette:
+            if len(self.selected_palette)==1:
+                self.var_status.set('Gardez au moins une couleur.')
+                return
+            self.selected_palette.remove(color)
+        elif len(self.selected_palette)<15:
+            self.selected_palette.append(color)
+        else:
+            self.var_status.set('Retirez d’abord une couleur pour en choisir une autre (15 maximum).')
+            return
+        self._refresh()
+
+    def _reset_palette(self):
+        self.selected_palette=self.palette_candidates[:15]
+        self._refresh()
+
+    def _accept(self):
+        if self.prepared is None:return
+        self.on_accept(self.prepared,self.source_path.name)
+        self.destroy()
+
+    def _export_png(self):
+        if self.prepared is None:return
+        suggested=f'{self.source_path.stem}_{self.size}x{self.size}_retouche.png'
+        path=filedialog.asksaveasfilename(parent=self,title='Enregistrer l’image à retoucher',
+                                          initialfile=suggested,defaultextension='.png',
+                                          filetypes=[('Image PNG','*.png')])
+        if not path:return
+        try:
+            self.prepared.save(path,format='PNG')
+        except OSError as exc:
+            messagebox.showerror('Export impossible',str(exc),parent=self)
+            return
+        self.var_status.set(f'PNG enregistré : {path}. Retouchez-le, puis utilisez « Choisir… » dans le créateur pour importer cette version.')
+
+
+def find_next_free_character_slot(data_root=None) -> tuple[int, int, int]:
+    data_root=EXTRACTED if data_root is None else data_root
+    ub_path = data_root / "data_iz/logic/fr/unitbase.dat"
+    sr_path = data_root / "data_iz/logic/fr/usearch.dat"
     ub = ub_path.read_bytes()
     sr = sr_path.read_bytes()
 
@@ -896,7 +1279,7 @@ def find_next_free_character_slot() -> tuple[int, int, int]:
 class ModStudioApp(ctk.CTk):
     def __init__(self):
         super().__init__()
-        self.title("IE2 Mod Studio v6 — Inazuma Eleven 2 : Tempête de Feu")
+        self.title("IE2 Mod Studio v7.1 — Inazuma Eleven 2 : Tempête de Feu")
         self.geometry("1500x920")
         self.minsize(1200, 780)
         ctk.set_appearance_mode("light")
@@ -904,6 +1287,9 @@ class ModStudioApp(ctk.CTk):
         self.configure(fg_color="#f3f6fb")
 
         self.db = GameDatabase()
+        self._body_preview_catalog=None
+        self._body_viewer=None
+        self._placeholder_photo=ImageTk.PhotoImage(Image.new('RGB',(1,1),'#eef3fb'))
         self.log_queue: queue.Queue[str] = queue.Queue()
         self.minimap_preview_img = None
         self.npc_map_preview_img = None
@@ -913,6 +1299,10 @@ class ModStudioApp(ctk.CTk):
         self.editing_queue_index: int | None = None
         self.compiling = False
         self.var_ui_mode = tk.StringVar(value="simple")
+        self.var_target_rom=tk.StringVar(value="rom/build/mod_complet.nds")
+        self.var_player_save_out=tk.StringVar(value="saves/test_luca.sav")
+        self.var_base_rom=tk.StringVar(value="")
+        self.var_roster_112=tk.BooleanVar(value=False)
         self._advanced_grid_widgets: list[tk.Widget] = []
         self._advanced_pack_widgets: list[tuple[tk.Widget, dict[str, Any]]] = []
 
@@ -991,70 +1381,64 @@ class ModStudioApp(ctk.CTk):
         style.layout("Modern.TNotebook.Tab", [])
 
     def _build_header(self):
-        hdr = ctk.CTkFrame(self, height=146, corner_radius=0, fg_color="#ffffff", border_width=0)
+        hdr=ctk.CTkFrame(self,height=82,corner_radius=0,fg_color="#ffffff",border_width=0)
         hdr.pack(fill="x")
         hdr.pack_propagate(False)
-        left = ctk.CTkFrame(hdr, fg_color="transparent")
-        left.pack(side="left", fill="both", expand=True, padx=(22, 8), pady=12)
-        ctk.CTkLabel(left, text="⚡ IE2 Mod Studio", anchor="w",
-                     font=ctk.CTkFont(family="Segoe UI", size=20, weight="bold"),
-                     text_color="#172033").pack(anchor="w")
-        ctk.CTkLabel(left, text="Créez et assemblez votre mod Inazuma Eleven 2", anchor="w",
-                     font=ctk.CTkFont(family="Segoe UI", size=12),
-                     text_color="#64748b").pack(anchor="w", pady=(0, 7))
+        ctk.CTkLabel(hdr,text="⚡ IE2 Mod Studio",anchor="w",
+                     font=ctk.CTkFont(family="Segoe UI",size=20,weight="bold"),
+                     text_color="#172033").pack(anchor="w",padx=22,pady=(11,0))
+        ctk.CTkLabel(hdr,text="Créez et assemblez votre mod Inazuma Eleven 2",anchor="w",
+                     font=ctk.CTkFont(family="Segoe UI",size=12),
+                     text_color="#64748b").pack(anchor="w",padx=22)
+        ttk.Separator(self,orient="horizontal").pack(fill="x")
 
-        rom_bar = ctk.CTkFrame(left, fg_color="transparent")
-        rom_bar.pack(fill="x")
-        ctk.CTkLabel(rom_bar, text="ROM de sortie", font=ctk.CTkFont(size=12, weight="bold"),
-                     text_color="#43516a").pack(side="left")
-        self.var_target_rom = tk.StringVar(value="rom/build/mod_complet.nds")
-        ctk.CTkEntry(rom_bar, textvariable=self.var_target_rom, width=250, height=30, corner_radius=8,
-                     border_color="#d8e0ec").pack(side="left", padx=7)
-        ctk.CTkButton(rom_bar, text="Choisir", width=70, height=30, corner_radius=8,
-                      fg_color="#edf1f7", hover_color="#dfe6f1", text_color="#172033",
-                      command=lambda: self._browse_rom_file(self.var_target_rom, save=True)).pack(side="left")
+    def _build_project_settings_tab(self):
+        root=self.tab_project
+        title=ttk.Label(root,text="Paramètres du projet",style="Header.TLabel")
+        title.pack(anchor="w",pady=(5,12))
+        files=ttk.LabelFrame(root,text="Fichiers du projet",style="Section.TLabelframe",padding=12)
+        files.pack(fill="x",pady=(0,10))
+        files.columnconfigure(1,weight=1)
+        for row,(label,var,save) in enumerate((
+            ("ROM de sortie",self.var_target_rom,True),
+            ("Sauvegarde",self.var_player_save_out,False),
+            ("ROM de départ",self.var_base_rom,False),
+        )):
+            ttk.Label(files,text=label).grid(row=row,column=0,sticky="w",padx=(0,12),pady=6)
+            ttk.Entry(files,textvariable=var).grid(row=row,column=1,sticky="ew",pady=6)
+            browse=(lambda v=var:self._browse_save_file(v)) if label=="Sauvegarde" else (
+                lambda v=var,s=save:self._browse_rom_file(v,save=s))
+            ttk.Button(files,text="Choisir…",command=browse).grid(row=row,column=2,padx=(8,0),pady=6)
+        ttk.Button(files,text="Utiliser la ROM originale",command=lambda:self.var_base_rom.set(""))\
+            .grid(row=3,column=1,sticky="w",pady=(2,4))
+        ttk.Label(files,text="ROM de départ vide = rom/original/jeu.nds.",foreground="#64748b")\
+            .grid(row=4,column=0,columnspan=3,sticky="w",pady=(0,2))
+        self.var_base_rom.trace_add("write",lambda *_:self._refresh_existing_npcs())
 
-        ctk.CTkLabel(rom_bar, text="Sauvegarde", font=ctk.CTkFont(size=12, weight="bold"),
-                     text_color="#43516a").pack(side="left", padx=(14, 0))
-        self.var_player_save_out = tk.StringVar(value="saves/test_luca.sav")
-        ctk.CTkEntry(rom_bar, textvariable=self.var_player_save_out, width=180, height=30, corner_radius=8,
-                     border_color="#d8e0ec").pack(side="left", padx=7)
-        ctk.CTkButton(rom_bar, text="Choisir", width=70, height=30, corner_radius=8,
-                      fg_color="#edf1f7", hover_color="#dfe6f1", text_color="#172033",
-                      command=lambda: self._browse_save_file(self.var_player_save_out)).pack(side="left")
+        options=ttk.LabelFrame(root,text="Capacité de l’équipe",style="Section.TLabelframe",padding=12)
+        options.pack(fill="x",pady=(0,10))
+        self.roster_112_checkbox=ttk.Checkbutton(
+            options,text="Autoriser jusqu’à 112 joueurs au lieu de 100",
+            variable=self.var_roster_112)
+        self.roster_112_checkbox.pack(anchor="w")
+        ttk.Label(options,text="S’applique à la ROM compilée et à sa sauvegarde. "
+                  "Une ROM de départ déjà étendue conserve sa capacité.",
+                  wraplength=560,foreground="#64748b").pack(anchor="w",pady=(4,0))
 
-        base_bar = ctk.CTkFrame(left, fg_color="transparent")
-        base_bar.pack(fill="x", pady=(5, 0))
-        ctk.CTkLabel(base_bar, text="ROM de départ", font=ctk.CTkFont(size=12, weight="bold"),
-                     text_color="#43516a").pack(side="left")
-        self.var_base_rom = tk.StringVar(value="")
-        ctk.CTkEntry(base_bar, textvariable=self.var_base_rom, width=250, height=30, corner_radius=8,
-                     border_color="#d8e0ec", placeholder_text="(base du projet : rom/extracted)").pack(side="left", padx=7)
-        ctk.CTkButton(base_bar, text="Choisir", width=70, height=30, corner_radius=8,
-                      fg_color="#edf1f7", hover_color="#dfe6f1", text_color="#172033",
-                      command=lambda: self._browse_rom_file(self.var_base_rom, save=False)).pack(side="left")
-        ctk.CTkButton(base_bar, text="Base du projet", width=100, height=30, corner_radius=8,
-                      fg_color="#edf1f7", hover_color="#dfe6f1", text_color="#172033",
-                      command=lambda: (self.var_base_rom.set(""), self._refresh_existing_npcs())).pack(side="left", padx=6)
-        self.var_base_rom.trace_add("write", lambda *_: self._refresh_existing_npcs())
-
-        right = ctk.CTkFrame(hdr, fg_color="transparent")
-        right.pack(side="right", padx=18, pady=16)
-        self.ui_mode_segment = ctk.CTkSegmentedButton(
-            right, values=["Simple", "Avancé"], width=170, height=32, corner_radius=8,
-            command=self._on_ui_mode_segment,
-        )
+        display=ttk.LabelFrame(root,text="Affichage",style="Section.TLabelframe",padding=12)
+        display.pack(fill="x",pady=(0,10))
+        self.ui_mode_segment=ctk.CTkSegmentedButton(
+            display,values=["Simple","Avancé"],width=170,height=32,corner_radius=8,
+            command=self._on_ui_mode_segment)
         self.ui_mode_segment.set("Simple")
-        self.ui_mode_segment.pack(anchor="e", pady=(0, 7))
-        folder_row = ctk.CTkFrame(right, fg_color="transparent")
-        folder_row.pack(anchor="e")
-        ctk.CTkButton(folder_row, text="ROMs", width=74, height=30, corner_radius=8,
-                      fg_color="#edf1f7", hover_color="#dfe6f1", text_color="#172033",
-                      command=lambda: self._open_folder(ROOT / "rom/build")).pack(side="left", padx=3)
-        ctk.CTkButton(folder_row, text="Saves", width=74, height=30, corner_radius=8,
-                      fg_color="#edf1f7", hover_color="#dfe6f1", text_color="#172033",
-                      command=lambda: self._open_folder(ROOT / "saves")).pack(side="left", padx=3)
-        ttk.Separator(self, orient="horizontal").pack(fill="x")
+        self.ui_mode_segment.pack(anchor="w")
+
+        folders=ttk.Frame(root)
+        folders.pack(anchor="w",pady=(6,0))
+        ttk.Button(folders,text="Ouvrir le dossier des ROMs",
+                   command=lambda:self._open_folder(ROOT/"rom/build")).pack(side="left",padx=(0,8))
+        ttk.Button(folders,text="Ouvrir le dossier des sauvegardes",
+                   command=lambda:self._open_folder(ROOT/"saves")).pack(side="left")
 
     def _on_ui_mode_segment(self, value: str):
         self.var_ui_mode.set("advanced" if value == "Avancé" else "simple")
@@ -1070,7 +1454,7 @@ class ModStudioApp(ctk.CTk):
         self.main_paned_h = paned_h
         paned_v.add(paned_h, weight=5)
 
-        self.sidebar = ctk.CTkFrame(paned_h, width=205, corner_radius=12, fg_color="#18243b")
+        self.sidebar = ctk.CTkFrame(paned_h, width=240, corner_radius=12, fg_color="#18243b")
         self.sidebar.pack_propagate(False)
         paned_h.add(self.sidebar, weight=0)
         ctk.CTkLabel(
@@ -1078,7 +1462,7 @@ class ModStudioApp(ctk.CTk):
             font=ctk.CTkFont(family="Segoe UI", size=11, weight="bold"), text_color="#8fa4c8",
         ).pack(fill="x", padx=18, pady=(20, 10))
         self.nav_buttons: list[ctk.CTkButton] = []
-        for index, (icon, title) in enumerate((("⚽", "Joueur"), ("🗺️", "Map 3D"), ("🚶", "PNJ & dialogues"))):
+        for index, (icon, title) in enumerate((("⚙️", "Paramètres du projet"), ("⚽", "Joueur"), ("🗺️", "Map 3D"), ("🚶", "PNJ & dialogues"))):
             button = ctk.CTkButton(
                 self.sidebar, text=f"{icon}   {title}", anchor="w", height=42, corner_radius=9,
                 fg_color="transparent", hover_color="#263653", text_color="#dce6f8",
@@ -1107,9 +1491,15 @@ class ModStudioApp(ctk.CTk):
             body.pack(fill="both", expand=True)
             return outer, body
 
-        self.tab_player_outer, self.tab_player = scroll_tab(" ⚽ 1. Créer un Joueur ")
-        self.tab_map_outer, self.tab_map = scroll_tab(" 🗺️ 2. Ajouter une Map 3D (Portes, Spawn & Défis) ")
-        self.tab_npc_outer, self.tab_npc = scroll_tab(" 🚶 3. Placer un PNJ ")
+        def editor_tab(title):
+            outer=ttk.Frame(self.notebook,padding=10)
+            self.notebook.add(outer,text=title)
+            return outer,outer
+        self.tab_project_outer,self.tab_project=scroll_tab("Paramètres du projet")
+        self._build_project_settings_tab()
+        self.tab_player_outer,self.tab_player=editor_tab("Joueur")
+        self.tab_map_outer,self.tab_map=editor_tab("Maps")
+        self.tab_npc_outer,self.tab_npc=editor_tab("PNJ")
 
         self._build_tab_player()
         self._build_tab_map()
@@ -1193,6 +1583,8 @@ class ModStudioApp(ctk.CTk):
                 self.main_paned_v.add(self.log_frame, weight=1)
             elif not advanced and present:
                 self.main_paned_v.forget(self.log_frame)
+        if hasattr(self,'_source_mode_changed'):
+            self._source_mode_changed()
         if hasattr(self, "queue_title"):
             self.queue_title.configure(
                 text="🧩 Contenu du projet" if not advanced else "🧩 Contenu du projet — détails avancés"
@@ -1267,6 +1659,15 @@ class ModStudioApp(ctk.CTk):
             btn_row2, text="📂 Charger / Importer Projet (.json)", style="Action.TButton", command=self._on_queue_load_json
         ).pack(side="left", fill="x", expand=True, padx=(2, 0))
 
+        btn_player = ttk.Frame(self.queue_panel)
+        btn_player.pack(fill="x", pady=2)
+        ttk.Button(
+            btn_player, text="📦 Exporter le joueur", style="Action.TButton", command=self._on_player_package_export
+        ).pack(side="left", fill="x", expand=True, padx=(0, 2))
+        ttk.Button(
+            btn_player, text="📥 Importer un joueur", style="Action.TButton", command=self._on_player_package_import
+        ).pack(side="left", fill="x", expand=True, padx=(2, 0))
+
         ttk.Button(
             self.queue_panel, text="✅ Vérifier le projet", style="Action.TButton",
             command=self._on_validate_project,
@@ -1308,14 +1709,36 @@ class ModStudioApp(ctk.CTk):
     # -----------------------------------------------------------------------
     # ONGLET 1 : CREER UN JOUEUR
     # -----------------------------------------------------------------------
-    def _build_tab_player(self):
-        cols = ttk.Frame(self.tab_player)
-        cols.pack(fill="both", expand=True)
-        cols.columnconfigure(0, weight=1)
-        cols.columnconfigure(1, weight=1)
+    def _editor_pages(self,parent,labels):
+        footer=ttk.Frame(parent,padding=(0,8,0,0))
+        footer.pack(side="bottom",fill="x")
+        tabs=ttk.Notebook(parent)
+        tabs.pack(fill="both",expand=True)
+        pages={}
+        for key,label in labels:
+            page=ttk.Frame(tabs,padding=8)
+            page.columnconfigure(0,weight=3)
+            page.columnconfigure(1,weight=2)
+            page.rowconfigure(0,weight=1)
+            tabs.add(page,text=label)
+            pages[key]=page
+        return tabs,pages,footer
 
-        left = ttk.Frame(cols)
-        left.grid(row=0, column=0, sticky="nsew", padx=(0, 6))
+    def _local_scroll(self,parent,column=0):
+        area=ScrollFrame(parent,autohide=True)
+        area.grid(row=0,column=column,sticky="nsew",padx=(0,8))
+        return area.body
+
+    def _build_tab_player(self):
+        self.player_tabs,self.player_pages,player_footer=self._editor_pages(self.tab_player,[
+            ('profile','Identité & apparence'),('stats','Statistiques'),('moves','Techniques'),('recruit','Recrutement')])
+        cols=self.player_pages['profile']
+        left=self._local_scroll(cols)
+        appearance_right=self._local_scroll(cols,1)
+        recruit_left=self._local_scroll(self.player_pages['recruit'])
+        recruit_right=self._local_scroll(self.player_pages['recruit'],1)
+        stats_left=self._local_scroll(self.player_pages['stats'])
+        moves_left=self._local_scroll(self.player_pages['moves'])
 
         f_id = ttk.LabelFrame(left, text="Identité & Profil", style="Section.TLabelframe", padding=8)
         f_id.pack(fill="x", pady=(0, 6))
@@ -1355,18 +1778,42 @@ class ModStudioApp(ctk.CTk):
         self.txt_desc.grid(row=2, column=1, columnspan=3, sticky="ew", padx=4, pady=2)
         self.txt_desc.insert("1.0", "Un milieu offensif mysterieux\nvenu du Nord.")
 
+        profile_layout={(0,0):(0,0),(0,1):(1,0),(0,2):(2,0),(0,3):(3,0),
+                        (1,0):(4,0),(1,1):(5,0),(1,2):(6,0),(1,3):(7,0),(2,0):(8,0),(2,1):(9,0)}
+        for widget in f_id.grid_slaves():
+            info=widget.grid_info()
+            row,column=profile_layout[(int(info['row']),int(info['column']))]
+            widget.grid_configure(row=row,column=column,columnspan=2,sticky='ew',padx=2)
+
+        self.var_gender=tk.StringVar(value='Comme le modèle')
+        self.var_grade=tk.StringVar(value='Comme le modèle')
+        self.var_school=tk.StringVar(value='Comme le modèle de recrutement')
+        for row,(caption,var,choices) in enumerate([
+            ('Sexe',self.var_gender,list(player_profile.GENDERS)),
+            ('Classe',self.var_grade,list(player_profile.GRADES)),
+            ('École / équipe de la fiche',self.var_school,[self.var_school.get()])],10):
+            field=ttk.Frame(f_id)
+            field.grid(row=row,column=0,columnspan=2,sticky='ew',pady=3)
+            ttk.Label(field,text=caption).pack(anchor='w')
+            combo=ttk.Combobox(field,textvariable=var,values=choices,state='readonly')
+            combo.pack(fill='x')
+            if var is self.var_school:self.cb_profile_school=combo
+
         f_mod = ttk.LabelFrame(
-            left, text="Apparence (Portrait + Mini-Corps) & Lieu de Recrutement", style="Section.TLabelframe", padding=8
+            recruit_left, text="Lieu de rencontre", style="Section.TLabelframe", padding=8
         )
         f_mod.pack(fill="x", pady=(0, 6))
         f_mod.columnconfigure(1, weight=1)
 
-        app_row = ttk.Frame(f_mod)
+        appearance_card=ttk.LabelFrame(appearance_right,text="Apparence",style="Section.TLabelframe",padding=8)
+        appearance_card.pack(fill="x")
+        appearance_card.columnconfigure(0,weight=1)
+        app_row = ttk.Frame(appearance_card)
         app_row.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 4))
 
-        self.lbl_app_portrait = tk.Label(app_row, width=56, height=56, bg="#2d2d30", relief="solid", bd=1)
+        self.lbl_app_portrait = tk.Label(app_row, image=self._placeholder_photo, width=56, height=56, bg="#2d2d30", relief="solid", bd=1)
         self.lbl_app_portrait.pack(side="left", padx=(0, 6))
-        self.lbl_app_body = tk.Label(app_row, width=56, height=56, bg="#2d2d30", relief="solid", bd=1)
+        self.lbl_app_body = tk.Label(app_row, image=self._placeholder_photo, width=56, height=56, bg="#2d2d30", relief="solid", bd=1)
         self.lbl_app_body.pack(side="left", padx=(0, 10))
 
         app_info = ttk.Frame(app_row)
@@ -1377,10 +1824,137 @@ class ModStudioApp(ctk.CTk):
         self.lbl_app_name.pack(anchor="w", pady=(0, 4))
         ttk.Button(
             app_info,
-            text="🖼️ Choisir dans la Grille Visuelle (Portraits & Mini-Corps)...",
+            text="Choisir l’apparence",
             style="Action.TButton",
             command=self._open_appearance_grid,
         ).pack(anchor="w")
+
+        self.var_body_shape=tk.StringVar(value='Comme le modèle')
+        ttk.Label(appearance_card,text='Gabarit du corps 3D et du sprite 2D').grid(row=1,column=0,columnspan=2,sticky='w',pady=(6,2))
+        self.cb_body_shape=ttk.Combobox(appearance_card,textvariable=self.var_body_shape,
+                                         values=list(player_profile.BODY_SHAPES),state='readonly')
+        self.cb_body_shape.grid(row=2,column=0,sticky='ew')
+        self.cb_body_shape.bind('<<ComboboxSelected>>',lambda _event:self._refresh_player_body_preview())
+        ttk.Button(appearance_card,text='Voir en 3D…',command=self._open_body_shape_preview).grid(row=2,column=1,sticky='e',padx=(6,0))
+        self.lbl_body_shape_note=ttk.Label(appearance_card,text='',wraplength=400)
+        self.lbl_body_shape_note.grid(row=3,column=0,columnspan=2,sticky='w',pady=(3,4))
+
+        self.var_custom_head_blend=tk.StringVar(value='')
+        self.var_custom_head_blend.trace_add('write',lambda *_:self._update_body_shape_preview_3d())
+        custom_head=ttk.LabelFrame(appearance_card,text='Tête 3D personnalisée (facultatif)',padding=6)
+        custom_head.grid(row=4,column=0,columnspan=2,sticky='ew',pady=8)
+        custom_head.columnconfigure(0,weight=1)
+        ttk.Entry(custom_head,textvariable=self.var_custom_head_blend).grid(row=0,column=0,sticky='ew')
+        def choose_custom_head():
+            path=filedialog.askopenfilename(parent=self,title='Personnage Blender avec collections visage, coiffure et gabarit',filetypes=[('Blender','*.blend')])
+            if path:self.var_custom_head_blend.set(path)
+        ttk.Button(custom_head,text='Choisir…',command=choose_custom_head).grid(row=0,column=1,padx=4)
+        ttk.Label(custom_head,text='Collections : visage, coiffure, gabarit. Os : head. Versions B/S automatiques.',wraplength=220).grid(row=1,column=0,columnspan=2,sticky='w',pady=(5,0))
+        def show_custom_head_format():
+            messagebox.showinfo(
+                'Préparer la tête 3D dans Blender',
+                'Noms exacts des collections (en minuscules) :\n'
+                '• visage : un seul objet maillage pour le visage, avec les éventuels accessoires de tête.\n'
+                '• coiffure : un seul objet maillage pour les cheveux.\n'
+                '• gabarit : l’armature de référence, contenant un os nommé head.\n\n'
+                'Chaque maillage doit avoir des UV et des faces triangulaires ou quadrangulaires non dégénérées. '
+                'Chaque matériau utilisé doit avoir un nœud Image Texture avec une image ; plusieurs matériaux et images par maillage sont acceptés. '
+                'Les images doivent être disponibles à l’ouverture du .blend et mesurer 8 à 1024 pixels par côté, avec des dimensions 8, 16, 32, 64, etc.\n\n'
+                'Le nom des objets, matériaux, images et armatures est libre. '
+                'Appliquez les modificateurs géométriques avant l’import ; le modificateur Armature est accepté. '
+                'Enregistrez le .blend avant de compiler.\n\n'
+                'Le Studio importe le visage et les cheveux comme une tête rigide liée à l’os head, '
+                'en versions B et S. Le corps et les images 2D viennent du gabarit choisi dans le Studio ; '
+                'les animations restent celles du jeu.',
+                parent=self,
+            )
+        ttk.Button(custom_head,text='Voir le format Blender requis…',command=show_custom_head_format).grid(row=2,column=0,columnspan=2,sticky='w',pady=(5,0))
+
+        custom_2d=ttk.LabelFrame(appearance_card,text='Images 2D personnalisées (facultatif)',padding=6)
+        custom_2d.grid(row=5,column=0,columnspan=2,sticky='ew',pady=(0,8))
+        custom_2d.columnconfigure(1,weight=1)
+        self.var_custom_portrait=tk.StringVar(value='')
+        self.var_custom_icon=tk.StringVar(value='')
+        self.var_custom_sprite=tk.StringVar(value='')
+        self.custom_portrait_png=None
+        self.custom_icon_png=None
+        self.custom_portrait_source=''
+        self.custom_icon_source=''
+        self.var_prepared_note=tk.StringVar(value='')
+        for row,(label,variable,kind) in enumerate((('Portrait PNG 64×64',self.var_custom_portrait,'portrait'),('Icône de fiche PNG 32×32',self.var_custom_icon,'icon'))):
+            ttk.Label(custom_2d,text=label).grid(row=row,column=0,sticky='w',padx=(0,5),pady=2)
+            ttk.Entry(custom_2d,textvariable=variable).grid(row=row,column=1,sticky='ew',pady=2)
+            def choose_image(var=variable,image_kind=kind):
+                path=filedialog.askopenfilename(parent=self,title='Choisir une image PNG',filetypes=[('Image PNG','*.png')])
+                if path:
+                    setattr(self,f'custom_{image_kind}_png',None)
+                    setattr(self,f'custom_{image_kind}_source','')
+                    var.set(path)
+                    self._refresh_prepared_note()
+            ttk.Button(custom_2d,text='Choisir…',command=choose_image).grid(row=row,column=2,padx=(5,0),pady=2)
+            ttk.Button(custom_2d,text='Depuis grande image…',command=lambda image_kind=kind:self._open_image_preparation(image_kind)).grid(row=row,column=3,padx=(5,0),pady=2)
+        ttk.Label(custom_2d,text='Fond transparent conseillé ; 15 couleurs visibles maximum. Sans icône PNG explicite, le Studio crée la miniature du recrutement et de l’index depuis la tête animée choisie ci-dessous.',wraplength=520).grid(row=2,column=0,columnspan=3,sticky='w',pady=(5,0))
+        previews=ttk.Frame(custom_2d)
+        previews.grid(row=3,column=0,columnspan=3,sticky='w',pady=(6,0))
+        for kind,title in (('portrait','Portrait'),('icon','Icône')):
+            box=ttk.Frame(previews)
+            box.pack(side='left',padx=(0,10),anchor='n')
+            ttk.Label(box,text=title).pack(anchor='center')
+            holder=tk.Frame(box,width=72,height=72,bg='#2d2d30',relief='solid',bd=1)
+            holder.pack()
+            holder.pack_propagate(False)
+            label=tk.Label(holder,text='Aucun aperçu',wraplength=65,bg='#2d2d30',fg='white')
+            label.pack(fill='both',expand=True)
+            setattr(self,f'lbl_custom_{kind}',label)
+        ttk.Label(previews,textvariable=self.var_prepared_note,wraplength=350).pack(side='left',padx=(10,0))
+        self.var_custom_portrait.trace_add('write',lambda *_:self._refresh_custom_2d_previews())
+        self.var_custom_icon.trace_add('write',lambda *_:self._refresh_custom_2d_previews())
+        self._refresh_custom_2d_previews()
+        head_choice=ttk.Frame(custom_2d)
+        head_choice.grid(row=4,column=0,columnspan=3,sticky='ew',pady=(8,0))
+        self.sprite_head_shape=None
+        self.sprite_palette_source=None
+        self.sprite_palette_colors=None
+        self.lbl_sprite_head_choice=ttk.Label(head_choice,text='Coiffure 2D : comme le modèle d’apparence')
+        self.lbl_sprite_head_choice.pack(side='left',fill='x',expand=True)
+        ttk.Button(head_choice,text='Réinitialiser',command=self._clear_head_palette_choice).pack(side='right',padx=(4,0))
+        ttk.Button(head_choice,text='Choisir coiffure et couleurs…',command=self._open_head_palette_editor).pack(side='right')
+        sprite_row=ttk.Frame(custom_2d)
+        sprite_row.grid(row=5,column=0,columnspan=3,sticky='ew',pady=(8,0))
+        sprite_row.columnconfigure(1,weight=1)
+        ttk.Label(sprite_row,text='Option avancée : atlas dessiné à la main').grid(row=0,column=0,sticky='w',padx=(0,5))
+        ttk.Entry(sprite_row,textvariable=self.var_custom_sprite).grid(row=0,column=1,sticky='ew')
+        def export_sprite_template():
+            if not hasattr(self,'selected_app_char'):
+                messagebox.showerror('Sprites de carte','Choisis d’abord un modèle d’apparence.',parent=self)
+                return
+            path=filedialog.asksaveasfilename(parent=self,title='Exporter toutes les images du modèle',defaultextension='.png',filetypes=[('Image PNG','*.png')])
+            if path:
+                try:
+                    from character_assets import CharacterAssets
+                    from character_sprite_import import export_atlas
+                    result=export_atlas(CharacterAssets(ROM_ORIG),self.selected_app_char.pid,Path(path))
+                    messagebox.showinfo('Sprites exportés',f"{result['frames']} images dans {path} : cases {result['cell']}×{result['cell']}, 8 colonnes. Modifie chaque case puis charge ce PNG ci-dessous.",parent=self)
+                except Exception as exc:messagebox.showerror('Export des sprites',str(exc),parent=self)
+        ttk.Button(sprite_row,text='Exporter le modèle…',command=export_sprite_template).grid(row=0,column=2,padx=(5,0))
+        def choose_sprite_atlas():
+            path=filedialog.askopenfilename(parent=self,title='Choisir l’atlas modifié',filetypes=[('Image PNG','*.png')])
+            if path:self.var_custom_sprite.set(path)
+        ttk.Button(sprite_row,text='Charger les sprites modifiés…',command=choose_sprite_atlas).grid(row=1,column=0,columnspan=3,sticky='w',pady=(5,0))
+        ttk.Button(sprite_row,text='Vérifier les images…',command=self._open_sprite_frames_viewer).grid(row=1,column=3,sticky='e',padx=(6,0),pady=(5,0))
+        ttk.Label(sprite_row,text='Conserve la grille et les dimensions. Toutes les directions et animations de la tête sont incluses ; la tenue reste définie par le jeu.',wraplength=520).grid(row=2,column=0,columnspan=3,sticky='w',pady=(5,0))
+        self.lbl_custom_sprite=tk.Label(sprite_row,bg='#2d2d30',relief='solid',bd=1)
+        self.lbl_custom_sprite.grid(row=3,column=0,columnspan=3,sticky='w',pady=(5,0))
+        self.var_custom_sprite.trace_add('write',lambda *_:self._refresh_custom_sprite_preview())
+        self._refresh_custom_sprite_preview()
+
+        region_bar=ttk.Frame(f_mod)
+        region_bar.grid(row=0,column=0,columnspan=2,sticky='ew',pady=(0,8))
+        ttk.Label(region_bar,text='Filtrer par lieu :').pack(side='left')
+        self.var_recruit_region=tk.StringVar(value='Tous les lieux')
+        self.cb_recruit_region=ttk.Combobox(region_bar,textvariable=self.var_recruit_region,values=['Tous les lieux'],state='readonly')
+        self.cb_recruit_region.pack(side='left',fill='x',expand=True,padx=5)
+        self.var_recruit_region.trace_add('write',self._filter_recruit_locations)
 
         ttk.Label(f_mod, text="Lieu de rencontre de base (modèle de défi & région) :").grid(
             row=1, column=0, columnspan=2, sticky="w", pady=(2, 1)
@@ -1391,38 +1965,110 @@ class ModStudioApp(ctk.CTk):
         self.cb_location = ttk.Combobox(f_mod, textvariable=self.var_location, state="readonly", height=25)
         self.cb_location.grid(row=2, column=0, columnspan=2, sticky="ew", padx=2, pady=2)
 
+        wins_bar=ttk.Frame(f_mod)
+        wins_bar.grid(row=3,column=0,columnspan=2,sticky='ew',pady=(5,3))
+        ttk.Label(wins_bar,text='Défis à gagner avant recrutement :').pack(side='left')
+        self.var_recruit_wins=tk.StringVar(value='1')
+        ttk.Combobox(wins_bar,textvariable=self.var_recruit_wins,values=('1','2','3'),
+                     state='readonly',width=4).pack(side='left',padx=8)
+
+        rule_bar=ttk.Frame(f_mod)
+        rule_bar.grid(row=4,column=0,columnspan=2,sticky='ew',pady=(2,4))
+        rule_bar.columnconfigure(1,weight=1)
+        ttk.Label(rule_bar,text='Niveau moyen adverse :').grid(row=0,column=0,sticky='w')
+        self.var_recruit_level=tk.StringVar(value='Comme le modèle')
+        ttk.Combobox(rule_bar,textvariable=self.var_recruit_level,
+                     values=('Comme le modèle',)+tuple(str(i) for i in range(1,100)),
+                     width=17).grid(row=0,column=1,sticky='w',padx=5,pady=2)
+        self.var_recruit_rules=[tk.StringVar(value='Comme le modèle') for _ in range(3)]
+        self.recruit_rule_rows=[]
+        for idx,var in enumerate(self.var_recruit_rules,1):
+            label=ttk.Label(rule_bar,text=f'Objectif du défi {idx} :')
+            combo=ttk.Combobox(rule_bar,textvariable=var,
+                               values=recruitment_challenges.RULE_CHOICES,
+                               state='readonly',width=37)
+            label.grid(row=idx,column=0,sticky='w',pady=2)
+            combo.grid(row=idx,column=1,sticky='ew',padx=5,pady=2)
+            self.recruit_rule_rows.append((label,combo))
+            if idx>1:
+                label.grid_remove();combo.grid_remove()
+        self.var_recruit_level_note=tk.StringVar(value='')
+        ttk.Label(rule_bar,textvariable=self.var_recruit_level_note,wraplength=460,
+                  foreground='#64748b').grid(row=4,column=0,columnspan=2,sticky='w',pady=(3,0))
+        self.var_recruit_level.trace_add('write',self._refresh_recruit_level_note)
+        self.var_location.trace_add('write',self._refresh_recruit_level_note)
+        ttk.Label(rule_bar,text='Orientation sur la map (°) :').grid(row=5,column=0,sticky='w',pady=2)
+        self.var_recruit_direction=tk.DoubleVar(value=180.0)
+        ttk.Combobox(rule_bar,textvariable=self.var_recruit_direction,
+                     values=(0,45,90,135,180,225,270,315),width=10).grid(
+                         row=5,column=1,sticky='w',padx=5,pady=2)
+        ttk.Label(rule_bar,text='0° est · 90° sud · 180° ouest · 270° nord',
+                  foreground='#64748b').grid(row=6,column=0,columnspan=2,sticky='w')
+
         self.var_recruit_custom_map = tk.BooleanVar(value=False)
         ttk.Checkbutton(
             f_mod,
-            text="🌟 Faire apparaître ce joueur sur une Map 3D personnalisée (de la file ou de la ROM)",
+            text="Choisir une map personnalisée pour la rencontre",
             variable=self.var_recruit_custom_map,
-        ).grid(row=3, column=0, columnspan=2, sticky="w", pady=(4, 2))
+        ).grid(row=5, column=0, columnspan=2, sticky="w", pady=(4, 2))
 
-        cm_bar = ttk.Frame(f_mod)
-        cm_bar.grid(row=4, column=0, columnspan=2, sticky="ew")
-        ttk.Label(cm_bar, text="Map perso :").pack(side="left")
-        self.var_recruit_map_name = tk.StringVar(value="mr99i04")
-        self.cb_recruit_map = ttk.Combobox(
-            cm_bar, textvariable=self.var_recruit_map_name, width=9,
-            values=[m for m, _, _ in CUSTOM_MAP_SLOTS]
-        )
-        self.cb_recruit_map.pack(side="left", padx=3)
-        ttk.Label(cm_bar, text="X:").pack(side="left")
-        self.var_recruit_x = tk.DoubleVar(value=-3.5)
-        ttk.Entry(cm_bar, textvariable=self.var_recruit_x, width=5).pack(side="left", padx=2)
-        ttk.Label(cm_bar, text="Z:").pack(side="left")
-        self.var_recruit_z = tk.DoubleVar(value=10.0)
-        ttk.Entry(cm_bar, textvariable=self.var_recruit_z, width=5).pack(side="left", padx=2)
-        ttk.Button(
-            cm_bar,
-            text="🗺️ Choisir sur Minimap...",
-            command=self._open_player_minimap_picker,
-        ).pack(side="left", padx=4)
-        ttk.Label(cm_bar, text="Indice :").pack(side="left", padx=(4, 2))
-        self.var_recruit_hint = tk.StringVar(value="dans la nouvelle rue près du Pic du Nord.")
-        ttk.Entry(cm_bar, textvariable=self.var_recruit_hint, width=16).pack(side="left", fill="x", expand=True)
+        cm_bar=ttk.Frame(f_mod)
+        cm_bar.grid(row=6,column=0,columnspan=2,sticky='ew')
+        cm_bar.columnconfigure(0,weight=1)
+        ttk.Label(cm_bar,text='Map où le rencontrer').grid(row=0,column=0,sticky='w')
+        self.var_recruit_map_name=tk.StringVar(value='mr99i04')
+        self.cb_recruit_map=ttk.Combobox(cm_bar,textvariable=self.var_recruit_map_name,values=[m for m,_,_ in CUSTOM_MAP_SLOTS])
+        self.cb_recruit_map.grid(row=1,column=0,sticky='ew',pady=4)
+        positions=ttk.Frame(cm_bar)
+        positions.grid(row=2,column=0,sticky='w',pady=4)
+        self.var_recruit_x=tk.DoubleVar(value=-3.5)
+        self.var_recruit_z=tk.DoubleVar(value=10)
+        for caption,var in [('X',self.var_recruit_x),('Z',self.var_recruit_z)]:
+            ttk.Label(positions,text=caption).pack(side='left')
+            ttk.Entry(positions,textvariable=var,width=8).pack(side='left',padx=5)
+        self.lbl_hillman_prefix=ttk.Label(cm_bar,text='',wraplength=380)
+        self.lbl_hillman_prefix.grid(row=3,column=0,sticky='w',pady=(8,3))
+        self.var_recruit_hint=tk.StringVar(value='dans la nouvelle rue près du Pic du Nord.')
+        self.recruit_hint_entry=ttk.Entry(cm_bar,textvariable=self.var_recruit_hint,width=38)
+        self.recruit_hint_entry.grid(row=4,column=0,sticky='ew',pady=(0,8))
+        self.lbl_recruit_hint_full=ttk.Label(f_mod,text='',wraplength=390,foreground='#64748b')
+        self.lbl_recruit_hint_full.grid(row=7,column=0,columnspan=2,sticky='ew',pady=6)
+        self._player_custom_placement=cm_bar
+        def custom_placement_changed(*_):
+            cm_bar.grid() if self.var_recruit_custom_map.get() else cm_bar.grid_remove()
+            self._refresh_hillman_hint()
+        self.var_recruit_custom_map.trace_add('write',custom_placement_changed)
+        self.var_recruit_hint.trace_add('write',self._refresh_hillman_hint)
+        self.var_short_name.trace_add('write',self._refresh_hillman_hint)
+        self.var_location.trace_add('write',self._refresh_hillman_hint)
+        custom_placement_changed()
 
-        f_stats = ttk.LabelFrame(left, text="Statistiques (Départ / Niveau 99)", style="Section.TLabelframe", padding=6)
+        generator=ttk.LabelFrame(stats_left,text="Générateur de statistiques",style="Section.TLabelframe",padding=8)
+        generator.pack(fill="x",pady=(0,8))
+        self.var_gen_role=tk.StringVar(value='MF - Milieu')
+        self.var_gen_level=tk.StringVar(value='Bon')
+        row=ttk.Frame(generator)
+        row.pack(fill='x')
+        ttk.Label(row,text='Poste').pack(side='left')
+        ttk.Combobox(row,textvariable=self.var_gen_role,values=['GK - Gardien','DF - Défenseur','MF - Milieu','FW - Attaquant'],state='readonly',width=18).pack(side='left',padx=6)
+        ttk.Label(row,text='Niveau général').pack(side='left',padx=(8,0))
+        ttk.Combobox(row,textvariable=self.var_gen_level,values=list(stat_generator.LEVELS),state='readonly',width=15).pack(side='left',padx=6)
+        ttk.Label(generator,text='Atouts : choisis ses points forts (facultatif).').pack(anchor='w',pady=(8,2))
+        assets=ttk.Frame(generator)
+        assets.pack(fill='x')
+        self.gen_assets={}
+        for index,name in enumerate(stat_generator.ASSETS):
+            variable=tk.BooleanVar(value=False)
+            self.gen_assets[name]=variable
+            ttk.Checkbutton(assets,text=name,variable=variable).grid(row=index//4,column=index%4,sticky='w',padx=(0,12),pady=2)
+        ttk.Label(generator,text='Dribble favorise Précision et Puissance. Le niveau fixe le potentiel ; les atouts le répartissent.\nGénère les valeurs de départ et de niveau 99, puis ajuste-les librement.',wraplength=650).pack(anchor='w',pady=6)
+        self.gen_status=tk.StringVar(value='Aucune génération appliquée.')
+        actions=ttk.Frame(generator)
+        actions.pack(fill='x')
+        ttk.Button(actions,text='Générer / Relancer',style='Accent.TButton',command=self._generate_player_stats).pack(side='left')
+        ttk.Label(actions,textvariable=self.gen_status,wraplength=450).pack(side='left',padx=10)
+
+        f_stats = ttk.LabelFrame(stats_left, text="Statistiques (Départ / Niveau 99)", style="Section.TLabelframe", padding=6)
         f_stats.pack(fill="x", pady=(0, 6))
 
         preset_bar = ttk.Frame(f_stats)
@@ -1463,7 +2109,7 @@ class ModStudioApp(ctk.CTk):
             ttk.Spinbox(cell, from_=1, to=999, textvariable=v_max, width=4).pack(side="left", padx=1)
 
         f_moves = ttk.LabelFrame(
-            left, text="4 Techniques Spéciales & Niveau d'apprentissage", style="Section.TLabelframe", padding=6
+            moves_left, text="4 Techniques Spéciales & Niveau d'apprentissage", style="Section.TLabelframe", padding=6
         )
         f_moves.pack(fill="x")
         f_moves.columnconfigure(1, weight=1)
@@ -1492,8 +2138,7 @@ class ModStudioApp(ctk.CTk):
             self.move_cbs.append(cb)
             self.move_vars.append((v_m, v_l))
 
-        right = ttk.Frame(cols)
-        right.grid(row=0, column=1, sticky="nsew", padx=(6, 0))
+        right=recruit_right
 
         f_dlg = ttk.LabelFrame(
             right,
@@ -1504,34 +2149,76 @@ class ModStudioApp(ctk.CTk):
         f_dlg.pack(fill="both", expand=True, pady=(0, 8))
         f_dlg.columnconfigure(1, weight=1)
 
-        labels_dlg = {
-            4: "4. 1re rencontre :",
-            5: "5. Propose défi :",
-            6: "6. Défi accepté :",
-            7: "7. Défi refusé :",
-            8: "8. Retour le voir :",
-            9: "9. Relance défi :",
-            10: "10. Défi gagné :",
-            11: "11. Défi perdu :",
-        }
+        labels_dlg = dict(recruitment_challenges.LABELS[1])
         self.dlg_widgets: dict[int, tk.Text] = {}
-        for row_idx, (msg_num, lbl_text) in enumerate(labels_dlg.items()):
+        for row_idx, msg_num in enumerate(range(4,13)):
+            lbl_text=labels_dlg.get(msg_num,'')
             ttk.Label(f_dlg, text=lbl_text).grid(row=row_idx, column=0, sticky="nw", pady=2)
             t = tk.Text(f_dlg, height=2, width=38, font=("Consolas", 9))
             t.grid(row=row_idx, column=1, sticky="ew", padx=4, pady=2)
-            t.insert("1.0", add_character.NEW_TEXTS[msg_num])
+            t.insert("1.0", add_character.NEW_TEXTS.get(msg_num,''))
             self.dlg_widgets[msg_num] = t
 
-        f_act = ttk.LabelFrame(right, text="Validation du Joueur", style="Section.TLabelframe", padding=8)
+        for widget in f_dlg.grid_slaves():
+            widget.grid_remove()
+        self.var_player_dialog_step=tk.StringVar(value=list(labels_dlg.values())[0])
+        dialog_step=ttk.Combobox(f_dlg,textvariable=self.var_player_dialog_step,values=list(labels_dlg.values()),state='readonly',width=25)
+        dialog_step.grid(row=0,column=0,columnspan=2,sticky='ew',pady=(0,8))
+        def select_dialog_step(*_):
+            for widget in self.dlg_widgets.values():
+                widget.grid_remove()
+            number=next(key for key,value in labels_dlg.items() if value==self.var_player_dialog_step.get())
+            widget=self.dlg_widgets[number]
+            widget.configure(height=5,width=28,wrap='word')
+            widget.grid(row=1,column=0,columnspan=2,sticky='ew')
+        self.var_player_dialog_step.trace_add('write',select_dialog_step)
+        select_dialog_step()
+        dialog_cache={1:{num:widget.get('1.0','end-1c') for num,widget in self.dlg_widgets.items() if num in labels_dlg}}
+        active_count=[1]
+        def change_dialog_count(*_):
+            count=int(self.var_recruit_wins.get())
+            if count==active_count[0]:return
+            dialog_cache[active_count[0]]={num:self.dlg_widgets[num].get('1.0','end-1c')
+                                           for num in labels_dlg}
+            previous=dialog_cache[active_count[0]]
+            values=dialog_cache.get(count)
+            if values is None:
+                values={num:previous.get(num,add_character.NEW_TEXTS.get(num,'')) for num in range(4,9)}
+                values.update(recruitment_challenges.DEFAULT_EXTRA_TEXTS[count])
+                dialog_cache[count]=values
+            labels_dlg.clear();labels_dlg.update(recruitment_challenges.LABELS[count])
+            for num in labels_dlg:
+                widget=self.dlg_widgets[num]
+                widget.delete('1.0','end');widget.insert('1.0',values.get(num,''))
+            active_count[0]=count
+            dialog_step.configure(values=list(labels_dlg.values()))
+            self.var_player_dialog_step.set(next(iter(labels_dlg.values())))
+        self.var_recruit_wins.trace_add('write',change_dialog_count)
+        def show_recruit_rule_rows(*_):
+            try: count=int(self.var_recruit_wins.get())
+            except ValueError: count=1
+            for idx,(label,combo) in enumerate(self.recruit_rule_rows,1):
+                (label.grid if idx<=count else label.grid_remove)()
+                (combo.grid if idx<=count else combo.grid_remove)()
+        self.var_recruit_wins.trace_add('write',show_recruit_rule_rows)
+        show_recruit_rule_rows()
+
+        self.recruit_preview=MapPreview(recruit_right,self,self._recruit_preview_state,self._place_recruit_preview,
+                                        title='Lieu de rencontre',size=320,get_direction=lambda:self.var_recruit_direction.get())
+        self.recruit_preview.pack(fill='x',pady=8)
+        self.recruit_preview.watch(self.var_location,self.var_recruit_custom_map,self.var_recruit_map_name,
+                                   self.var_recruit_x,self.var_recruit_z,self.var_recruit_direction,self.var_base_rom)
+
+        f_act = ttk.LabelFrame(player_footer, text="", style="Section.TLabelframe", padding=8)
         f_act.pack(fill="x")
 
         self.btn_queue_player = ttk.Button(
             f_act,
-            text="➕ Ajouter ce Joueur à la File d'attente (Queue)",
+            text="Ajouter le joueur au projet",
             style="Accent.TButton",
             command=self._on_queue_add_player,
         )
-        self.btn_queue_player.pack(fill="x", pady=(0, 4))
+        self.btn_queue_player.pack(side="right")
 
         sub_btns = ttk.Frame(f_act)
         sub_btns.pack(fill="x")
@@ -1552,42 +2239,124 @@ class ModStudioApp(ctk.CTk):
     # -----------------------------------------------------------------------
     # ONGLET 2 : AJOUTER UNE MAP 3D (AVEC PORTES, SPAWN & DEFIS)
     # -----------------------------------------------------------------------
+
+    def _filter_recruit_locations(self,*_):
+        region=self.var_recruit_region.get()
+        values=[label for pid,label in self.db.locations if region=='Tous les lieux' or self.db.location_details.get(pid,{}).get('region')==region]
+        self.cb_location.configure(values=values)
+        if values and self.var_location.get() not in values:self.var_location.set(values[0])
+
+    def _recruit_preview_state(self):
+        if self.var_recruit_custom_map.get():
+            return self.var_recruit_map_name.get().strip(),(self.var_recruit_x.get(),0,self.var_recruit_z.get()),None,True
+        try:pid=int(self.var_location.get().rsplit('ID ',1)[-1].rstrip(')'))
+        except ValueError:pid=-1
+        info=self.db.location_details.get(pid,{})
+        return info.get('map') or '',info.get('position'),None,False
+
+    def _place_recruit_preview(self,x,z):
+        self.var_recruit_x.set(x)
+        self.var_recruit_z.set(z)
+
+    def _refresh_hillman_hint(self,*_):
+        name=self.var_short_name.get().strip() or 'ce joueur'
+        prefix=f"D'après ce qu'on m'a dit, {name} serait"
+        self.lbl_hillman_prefix.configure(text='Hillman : '+prefix)
+        if self.var_recruit_custom_map.get():
+            text=prefix+' '+self.var_recruit_hint.get()
+        else:
+            try:pid=int(self.var_location.get().rsplit('ID ',1)[-1].rstrip(')'))
+            except ValueError:pid=-1
+            text='Indice du lieu : '+self.db.location_details.get(pid,{}).get('hint','Choisis un lieu de rencontre.')
+        self.lbl_recruit_hint_full.configure(text=text)
+
+    def _refresh_recruit_level_note(self,*_):
+        if not hasattr(self,'var_recruit_level_note'):
+            return
+        value=self.var_recruit_level.get().strip()
+        if value!='Comme le modèle':
+            try:
+                level=int(value)
+                text=f'Équipe de défi : 4 adversaires au niveau {level}. Ce niveau n’est pas affiché pendant le mini-défi.'
+            except ValueError:
+                text='Entre un niveau de 1 à 99.'
+        else:
+            try: pid=int(self.var_location.get().rsplit('ID ',1)[-1].rstrip(')'))
+            except ValueError: pid=-1
+            info=self.db.location_details.get(pid,{})
+            levels=self.db.team_levels.get(info.get('challenge_team_template'))
+            text=('Niveaux du modèle dans la ROM originale : '+', '.join(str(v) for v in levels)
+                  + f' · moyenne {sum(levels)/4:g}. Le mini-défi ne les affiche pas.'
+                  if levels else 'Niveaux du modèle : disponibles après chargement de la base du jeu.')
+        self.var_recruit_level_note.set(text)
+
     def _build_tab_map(self):
-        cols = ttk.Frame(self.tab_map)
-        cols.pack(fill="both", expand=True)
-        cols.columnconfigure(0, weight=3)
-        cols.columnconfigure(1, weight=2)
+        identity=ttk.Frame(self.tab_map,padding=(0,0,0,8))
+        self.map_identity_bar=identity
+        identity.pack(fill="x")
+        ttk.Label(identity,text="Nom de la zone",font=("Segoe UI Semibold",11)).pack(side="left")
+        self.var_map_title=tk.StringVar(value="Nouvelle rue")
+        ttk.Entry(identity,textvariable=self.var_map_title,width=30).pack(side="left",padx=8)
+        ttk.Label(identity,text="Emplacement attribué automatiquement",foreground="#64748b").pack(side="right")
+        self.map_tabs,self.map_pages,map_footer=self._editor_pages(self.tab_map,[
+            ('visual','Visuel'),('doors','Portes'),('worldmap','Carte de ville'),('options','Défis')])
+        self.map_footer=map_footer
+        cols=self.map_pages['visual']
+        left=self._local_scroll(cols)
+        door_space=ttk.Frame(self.map_pages['doors'])
+        door_space.grid(row=0,column=0,sticky='nsew',padx=(0,8))
+        self.unified_door_tree=ttk.Treeview(door_space,columns=('destination','position'),show='headings',height=4,selectmode='browse')
+        self.unified_door_tree.heading('destination',text='Destination')
+        self.unified_door_tree.heading('position',text='Position X / Z')
+        self.unified_door_tree.column('destination',width=155)
+        self.unified_door_tree.column('position',width=120)
+        self.unified_door_tree.pack(fill='x',pady=(0,4))
+        self.unified_door_tree.bind('<<TreeviewSelect>>',self._select_unified_door)
+        door_actions=ttk.Frame(door_space)
+        door_actions.pack(fill='x',pady=(0,8))
+        ttk.Button(door_actions,text='Ajouter une porte',command=self._new_unified_door).pack(side='left')
+        ttk.Button(door_actions,text='Retirer',command=self._remove_unified_door).pack(side='left',padx=5)
+        door_tabs=ttk.Notebook(door_space,style='Modern.TNotebook')
+        door_tabs.pack(fill='both',expand=True)
+        primary_scroll=ScrollFrame(door_tabs,autohide=True)
+        extra_scroll=ScrollFrame(door_tabs,autohide=True)
+        door_tabs.add(primary_scroll,text="Liaison principale")
+        door_tabs.add(extra_scroll,text="Autres portes")
+        self.map_door_tabs=door_tabs
+        doors_primary=primary_scroll.body
+        doors_extra=extra_scroll.body
+        options_left=self._local_scroll(self.map_pages['options'])
+        worldmap_left=self._local_scroll(self.map_pages['worldmap'])
+        self.worldmap_preview_host=ttk.Frame(self.map_pages['worldmap'])
+        self.worldmap_preview_host.grid(row=0,column=1,sticky="nw",padx=8)
 
-        left = ttk.Frame(cols)
-        left.grid(row=0, column=0, sticky="nsew", padx=(0, 6))
-
-        f_src = ttk.LabelFrame(left, text="1. Modèle 3D de la Map (Blender ou Scène extraite)", style="Section.TLabelframe", padding=6)
+        f_src = ttk.LabelFrame(left, text="Modèle 3D", style="Section.TLabelframe", padding=6)
         f_src.pack(fill="x", pady=(0, 4))
         f_src.columnconfigure(1, weight=1)
 
-        self.var_use_blend = tk.BooleanVar(value=False)
-        ttk.Checkbutton(
-            f_src,
-            text="Extraire automatiquement depuis un fichier .blend (via Blender 5.2)",
-            variable=self.var_use_blend,
-        ).grid(row=0, column=0, columnspan=3, sticky="w", pady=(0, 2))
-
+        self.var_use_blend = tk.BooleanVar(value=True)
+        source_modes=ttk.Frame(f_src)
+        source_modes.grid(row=0,column=0,columnspan=3,sticky="w",pady=(0,8))
+        ttk.Radiobutton(source_modes,text="Fichier Blender",variable=self.var_use_blend,value=True).pack(side="left")
+        ttk.Radiobutton(source_modes,text="Dossier déjà préparé (avancé)",variable=self.var_use_blend,value=False).pack(side="left",padx=8)
         ttk.Label(f_src, text="Fichier .blend :").grid(row=1, column=0, sticky="w", pady=1)
         self.var_blend_file = tk.StringVar(value=str(ROOT / "rom/export/ma_map.blend"))
         ttk.Entry(f_src, textvariable=self.var_blend_file).grid(row=1, column=1, sticky="ew", padx=4, pady=1)
         ttk.Button(f_src, text="Parcourir...", command=self._browse_blend).grid(row=1, column=2, pady=1)
 
-        ttk.Label(f_src, text="Exécutable Blender :").grid(row=2, column=0, sticky="w", pady=1)
+        ttk.Label(f_src, text="Blender :").grid(row=2, column=0, sticky="w", pady=1)
         self.var_blender_exe = tk.StringVar(value=str(BLENDER_DEFAULT))
         ttk.Entry(f_src, textvariable=self.var_blender_exe).grid(row=2, column=1, sticky="ew", padx=4, pady=1)
         ttk.Button(f_src, text="Parcourir...", command=self._browse_blender_exe).grid(row=2, column=2, pady=1)
 
-        ttk.Label(f_src, text="Dossier Scène (scene.json) :").grid(row=3, column=0, sticky="w", pady=1)
+        ttk.Label(f_src, text="Scène :").grid(row=3, column=0, sticky="w", pady=1)
         self.var_scene_dir = tk.StringVar(value="rom/export/ma_map_blender")
         ttk.Entry(f_src, textvariable=self.var_scene_dir).grid(row=3, column=1, sticky="ew", padx=4, pady=1)
         ttk.Button(f_src, text="Parcourir...", command=self._browse_scene_dir).grid(row=3, column=2, pady=1)
 
-        f_cal = ttk.LabelFrame(left, text="2. Minimap (PNG 256×256) & Calibration de l'Échelle", style="Section.TLabelframe", padding=6)
+        ttk.Label(f_src,text="Utilise normalement ton fichier .blend. Le dossier préparé contient déjà le modèle exporté (scene.json, textures et géométrie).",wraplength=340,foreground='#64748b').grid(row=4,column=0,columnspan=3,sticky='w',pady=5)
+
+        f_cal = ttk.LabelFrame(left, text="Minimap", style="Section.TLabelframe", padding=6)
         f_cal.pack(fill="x", pady=(0, 4))
         f_cal.columnconfigure(1, weight=1)
 
@@ -1604,28 +2373,32 @@ class ModStudioApp(ctk.CTk):
         self.var_orig_x = tk.IntVar(value=128)
         ttk.Spinbox(grid_cal, from_=-512, to=512, textvariable=self.var_orig_x, width=7).grid(row=0, column=1, padx=4, pady=1)
 
-        ttk.Label(grid_cal, text="Origine Y (px) :").grid(row=0, column=2, sticky="w", padx=12, pady=1)
+        ttk.Label(grid_cal, text="Origine Y (px) :").grid(row=1, column=0, sticky="w", padx=12, pady=1)
         self.var_orig_y = tk.IntVar(value=136)
-        ttk.Spinbox(grid_cal, from_=-512, to=512, textvariable=self.var_orig_y, width=7).grid(row=0, column=3, padx=4, pady=1)
+        ttk.Spinbox(grid_cal, from_=-512, to=512, textvariable=self.var_orig_y, width=7).grid(row=1, column=1, padx=4, pady=1)
 
-        ttk.Label(grid_cal, text="Échelle X (px/u) :").grid(row=1, column=0, sticky="w", padx=4, pady=1)
+        ttk.Label(grid_cal, text="Échelle X (px/u) :").grid(row=2, column=0, sticky="w", padx=4, pady=1)
         self.var_scale_x = tk.DoubleVar(value=4.0)
-        ttk.Entry(grid_cal, textvariable=self.var_scale_x, width=9).grid(row=1, column=1, padx=4, pady=1)
+        ttk.Entry(grid_cal, textvariable=self.var_scale_x, width=9).grid(row=2, column=1, padx=4, pady=1)
 
-        ttk.Label(grid_cal, text="Échelle Z (px/u) :").grid(row=1, column=2, sticky="w", padx=12, pady=1)
+        ttk.Label(grid_cal, text="Échelle Z (px/u) :").grid(row=3, column=0, sticky="w", padx=12, pady=1)
         self.var_scale_z = tk.DoubleVar(value=5.333333)
-        ttk.Entry(grid_cal, textvariable=self.var_scale_z, width=9).grid(row=1, column=3, padx=4, pady=1)
+        ttk.Entry(grid_cal, textvariable=self.var_scale_z, width=9).grid(row=3, column=1, padx=4, pady=1)
+
+        ttk.Button(f_cal,text="Calculer l’échelle depuis Blender…",command=self._open_scale_calculator).grid(row=5,column=0,columnspan=3,sticky='ew',pady=6)
 
         row_ds = ttk.Frame(f_cal)
         row_ds.grid(row=3, column=0, columnspan=3, sticky="ew", pady=(4, 0))
-        ttk.Label(row_ds, text="🎨 Rendu DS (15 couleurs) :", font=("Segoe UI", 8, "bold")).pack(side="left")
+        ttk.Label(row_ds, text="Rendu des couleurs", font=("Segoe UI", 8, "bold")).pack(anchor="w")
+        modes_row=ttk.Frame(row_ds)
+        modes_row.pack(anchor="w")
         self.var_minimap_mode = tk.StringVar(value=minimap_ds.DEFAULT_MODE)
         for val, txt in minimap_ds.MODES:
-            ttk.Radiobutton(row_ds, text=txt.split(" (")[0], value=val,
+            ttk.Radiobutton(modes_row, text=txt.split(" (")[0], value=val,
                             variable=self.var_minimap_mode).pack(side="left", padx=4)
         self.var_minimap_preview = tk.BooleanVar(value=True)
-        ttk.Checkbutton(row_ds, text="👁 Aperçu exact DS", variable=self.var_minimap_preview).pack(side="left", padx=8)
-        self.lbl_ds_info = ttk.Label(f_cal, text="", font=("Segoe UI", 8), foreground="#555555", wraplength=520,
+        ttk.Checkbutton(row_ds, text="Aperçu du rendu en jeu", variable=self.var_minimap_preview).pack(anchor="w",pady=4)
+        self.lbl_ds_info = ttk.Label(f_cal, text="", font=("Segoe UI", 8), foreground="#555555", wraplength=310,
                                      justify="left")
         self.lbl_ds_info.grid(row=4, column=0, columnspan=3, sticky="w", pady=(2, 0))
         self.var_minimap_mode.trace_add("write", lambda *_: self._refresh_all_map_canvases())
@@ -1649,8 +2422,8 @@ class ModStudioApp(ctk.CTk):
 
         # Section 3 : Portes, Connexions & Point de Spawn
         f_doors = ttk.LabelFrame(
-            left,
-            text="3. Portes, Entrée/Sortie & Point de Spawn (Cliquez sur la Minimap à droite !)",
+            doors_primary,
+            text="Porte sélectionnée",
             style="Section.TLabelframe",
             padding=6,
         )
@@ -1658,7 +2431,7 @@ class ModStudioApp(ctk.CTk):
         f_doors.columnconfigure(1, weight=1)
 
         self.connections = load_connections()
-        ttk.Label(f_doors, text=f"🔗 Connexion ({len(self.connections)} dispos, tape pour filtrer) :").grid(
+        ttk.Label(f_doors, text="Destination :").grid(
             row=0, column=0, sticky="w", pady=2)
         self.var_entry_connection = tk.StringVar(value=self.connections[0][3])
         self.cb_conn = ttk.Combobox(
@@ -1672,9 +2445,11 @@ class ModStudioApp(ctk.CTk):
         self.cb_conn.bind("<KeyRelease>", self._filter_connections)
 
         def num_row(parent, row, title, specs):
-            ttk.Label(parent, text=title, font=("Segoe UI", 8, "bold")).grid(row=row, column=0, sticky="w", pady=1)
-            bar = ttk.Frame(parent)
-            bar.grid(row=row, column=1, sticky="w", padx=4, pady=1)
+            field=ttk.Frame(parent)
+            field.grid(row=row,column=0,columnspan=2,sticky="ew",pady=3)
+            ttk.Label(field,text=title,font=("Segoe UI",8,"bold")).pack(anchor="w")
+            bar=ttk.Frame(field)
+            bar.pack(anchor="w")
             out = []
             for lbl, val in specs:
                 ttk.Label(bar, text=lbl).pack(side="left", padx=(4, 1))
@@ -1691,7 +2466,7 @@ class ModStudioApp(ctk.CTk):
         ttk.Label(row_em, text="  Porte n° :").pack(side="left")
         self.var_entry_door = tk.IntVar(value=self.connections[0][1])
         ttk.Spinbox(row_em, from_=0, to=99, textvariable=self.var_entry_door, width=4).pack(side="left", padx=2)
-        ttk.Label(row_em, text="(ex. mr10b05 ou une autre map custom mr99i05)", font=("Segoe UI", 8)).pack(side="left", padx=6)
+        ttk.Label(row_em, text="", font=("Segoe UI", 8)).pack(side="left", padx=6)
 
         self.var_map_spawn_x, self.var_map_spawn_y, self.var_map_spawn_z = num_row(
             f_doors, 2, "🟢 Spawn d'arrivée (Y=0 : sol auto) :", [("X", -0.03), ("Y", 0.0), ("Z", 19.15)])
@@ -1706,13 +2481,32 @@ class ModStudioApp(ctk.CTk):
 
         row_btn = ttk.Frame(f_doors)
         row_btn.grid(row=6, column=0, columnspan=2, sticky="ew", pady=(3, 0))
-        ttk.Button(row_btn, text="🎯 Spawn devant la porte", command=self._auto_spawn_before_door).pack(side="left", padx=2)
-        ttk.Button(row_btn, text="↔️ Porte pleine largeur", command=self._door_full_width).pack(side="left", padx=2)
-        ttk.Button(row_btn, text="♻️ Valeurs par défaut", command=self._reset_doors_defaults).pack(side="left", padx=2)
+        ttk.Button(row_btn, text="Placer l’arrivée", command=self._auto_spawn_before_door).pack(side="left", padx=2)
+        ttk.Button(row_btn, text="Porte large", command=self._door_full_width).pack(side="left", padx=2)
+        ttk.Button(row_btn, text="Réinitialiser", command=self._reset_doors_defaults).pack(side="left", padx=2)
+
+        self.var_direct_link=tk.BooleanVar(value=False)
+        direct_check=ttk.Checkbutton(f_doors,text="Activer la liaison directe avec une autre map",variable=self.var_direct_link)
+        for child in f_doors.grid_slaves():
+            child.grid_configure(row=int(child.grid_info()['row'])+1)
+        direct_check.grid(row=0,column=0,columnspan=2,sticky="w",pady=(0,8))
+        def toggle_direct_link(*_):
+            def visit(widget):
+                for child in widget.winfo_children():
+                    if child is direct_check:
+                        continue
+                    if isinstance(child,(ttk.Entry,ttk.Combobox,ttk.Spinbox,ttk.Button)):
+                        child.configure(state="normal" if self.var_direct_link.get() else "disabled")
+                    visit(child)
+            visit(f_doors)
+        self.var_direct_link.trace_add('write',toggle_direct_link)
+        direct_check.grid_remove()
+
+        self._build_worldmap_controls(worldmap_left)
 
         # Section 3b : portes supplementaires
         f_extra = ttk.LabelFrame(
-            left, text="3b. Portes supplémentaires (ex. porte du collège) — plusieurs possibles",
+            doors_extra, text="Paramètres de la porte",
             style="Section.TLabelframe", padding=6,
         )
         f_extra.pack(fill="x", pady=(0, 4))
@@ -1724,10 +2518,12 @@ class ModStudioApp(ctk.CTk):
                             ("taille", "Taille L×P", 70), ("arrivee", "Arrivée X / Z", 100), ("retour", "Retour", 90)):
             self.tree_doors.heading(col, text=txt)
             self.tree_doors.column(col, width=w, anchor="w")
-        self.tree_doors.grid(row=0, column=0, columnspan=2, sticky="ew")
+        self.tree_doors.configure(displaycolumns=('dest','pos'))
+        # Internal selection model, not a second user-facing list.
+
         self.tree_doors.bind("<<TreeviewSelect>>", self._on_extra_door_select)
 
-        ttk.Label(f_extra, text="🔗 Connexion (remplit la suite) :").grid(row=1, column=0, sticky="w", pady=2)
+        ttk.Label(f_extra, text="Destination :").grid(row=1, column=0, sticky="w", pady=2)
         self.var_xd_conn = tk.StringVar(value="")
         self.cb_xd_conn = ttk.Combobox(f_extra, textvariable=self.var_xd_conn,
                                        values=[c[3] for c in self.connections], height=18)
@@ -1735,13 +2531,13 @@ class ModStudioApp(ctk.CTk):
         self.cb_xd_conn.bind("<<ComboboxSelected>>", lambda _e: self._xd_apply_connection())
         self.cb_xd_conn.bind("<KeyRelease>", self._xd_filter_connections)
 
-        ttk.Label(f_extra, text="Map reliée / porte à rediriger :", font=("Segoe UI", 8, "bold")).grid(
+        ttk.Label(f_extra, text="Map / porte :", font=("Segoe UI", 8, "bold")).grid(
             row=2, column=0, sticky="w", pady=1)
         row_xd = ttk.Frame(f_extra)
         row_xd.grid(row=2, column=1, sticky="w", padx=4, pady=1)
         self.var_xd_dest = tk.StringVar(value="mr07b01")
         ttk.Entry(row_xd, textvariable=self.var_xd_dest, width=10).pack(side="left")
-        ttk.Label(row_xd, text="  Porte n° (-1 = pas de retour) :").pack(side="left")
+        ttk.Label(row_xd, text=" Retour (-1 : aucun) :").pack(side="left")
         self.var_xd_back = tk.IntVar(value=-1)
         ttk.Spinbox(row_xd, from_=-1, to=99, textvariable=self.var_xd_back, width=4).pack(side="left", padx=2)
 
@@ -1755,16 +2551,14 @@ class ModStudioApp(ctk.CTk):
             f_extra, 6, "↩️ Arrivée chez toi au retour :", [("X", 0.0), ("Y", 0.0), ("Z", 0.0)])
         row_xb = ttk.Frame(f_extra)
         row_xb.grid(row=7, column=0, columnspan=2, sticky="ew", pady=(3, 0))
-        ttk.Button(row_xb, text="➕ Ajouter / mettre à jour", command=self._on_extra_door_add).pack(side="left", padx=2)
-        ttk.Button(row_xb, text="🗑 Supprimer", command=self._on_extra_door_del).pack(side="left", padx=2)
+        ttk.Button(row_xb, text="Enregistrer cette porte", command=self._on_extra_door_add).pack(side="left", padx=2)
         ttk.Button(row_xb, text="📍 Placer sur la minimap",
                    command=lambda: self.var_map_click_mode.set("xdoor")).pack(side="left", padx=2)
-        ttk.Button(row_xb, text="Nouvelle", command=self._xd_clear_selection).pack(side="left", padx=2)
 
         # Section 4 : Slot, Nom et Defis aleatoires
         f_out = ttk.LabelFrame(
-            left,
-            text="4. Emplacement de la Nouvelle Map & Défis Aléatoires",
+            options_left,
+            text="Rencontres dans cette zone",
             style="Section.TLabelframe",
             padding=6,
         )
@@ -1782,9 +2576,6 @@ class ModStudioApp(ctk.CTk):
 
         row_title_enc = ttk.Frame(f_out)
         row_title_enc.grid(row=1, column=0, columnspan=2, sticky="ew", pady=2)
-        ttk.Label(row_title_enc, text="Nom affiché de la zone :").pack(side="left")
-        self.var_map_title = tk.StringVar(value="Nouvelle rue")
-        ttk.Entry(row_title_enc, textvariable=self.var_map_title, width=18).pack(side="left", padx=6)
 
         self.var_enable_encounters = tk.BooleanVar(value=True)
         ttk.Checkbutton(
@@ -1794,32 +2585,44 @@ class ModStudioApp(ctk.CTk):
         ).pack(side="left", padx=8)
 
         self.btn_queue_map = ttk.Button(
-            f_out,
-            text="➕ Ajouter cette Map 3D à la File d'attente (Queue)",
+            map_footer,
+            text="Ajouter la map au projet",
             style="Accent.TButton",
             command=self._on_queue_add_map,
         )
-        self.btn_queue_map.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(4, 2))
+        self.btn_queue_map.pack(side="right")
+
+        self._source_rows={row:list(f_src.grid_slaves(row=row)) for row in (1,2,3)}
+        def source_mode_changed(*_):
+            for row,widgets in self._source_rows.items():
+                visible=(row==1 and self.var_use_blend.get()) or (row==3 and not self.var_use_blend.get()) or (row==2 and self.var_use_blend.get() and self.var_ui_mode.get()=='advanced')
+                for widget in widgets:
+                    widget.grid() if visible else widget.grid_remove()
+        self._source_mode_changed=source_mode_changed
+        self.var_use_blend.trace_add('write',source_mode_changed)
+        source_mode_changed()
 
         # Le mode simple conserve les choix utiles et les cartes interactives.
         # Les chemins internes, calibrations et coordonnees numeriques restent disponibles en mode avance.
-        for row in (2, 3):
+        for row in (2,):
             self._advanced_grid_widgets.extend(f_src.grid_slaves(row=row))
         # La calibration reste visible : tant qu'elle n'est pas automatique, elle est necessaire meme en mode simple.
         self._advanced_grid_widgets.append(info_box)
-        for row in range(1, 6):
+        for row in range(2, 7):
             self._advanced_grid_widgets.extend(f_doors.grid_slaves(row=row))
         for row in range(2, 7):
             self._advanced_grid_widgets.extend(f_extra.grid_slaves(row=row))
         self._advanced_grid_widgets.extend(f_out.grid_slaves(row=0))
 
-        right = ttk.Frame(cols)
-        right.grid(row=0, column=1, sticky="nsew", padx=(6, 0))
+        self.map_preview_host=ttk.Frame(self.map_tabs)
+        right=ttk.Notebook(self.map_preview_host)
+        right.pack(fill="both",expand=True)
+        self.map_preview_tabs=right
 
         f_prev = ttk.LabelFrame(
-            right, text="Aperçu Interactif de la Minimap (Cliquez pour placer !)", style="Section.TLabelframe", padding=8
+            right, text="Minimap de cette zone", style="Section.TLabelframe", padding=8
         )
-        f_prev.pack(fill="x")
+        right.add(f_prev,text="Cette map")
 
         mode_frame = ttk.Frame(f_prev)
         mode_frame.pack(fill="x", pady=(0, 4))
@@ -1828,25 +2631,21 @@ class ModStudioApp(ctk.CTk):
         rb_row = ttk.Frame(mode_frame)
         rb_row.pack(fill="x", pady=2)
         ttk.Radiobutton(
-            rb_row, text="🟢 Point de Spawn", value="spawn", variable=self.var_map_click_mode
+            rb_row, text="Arrivée", value="spawn", variable=self.var_map_click_mode
         ).pack(side="left", padx=(0, 6))
         ttk.Radiobutton(
-            rb_row, text="🚪 Porte de Sortie", value="door", variable=self.var_map_click_mode
+            rb_row, text="Sortie", value="door", variable=self.var_map_click_mode
         ).pack(side="left", padx=(0, 6))
-        ttk.Radiobutton(
-            rb_row, text="➕ Porte suppl.", value="xdoor", variable=self.var_map_click_mode
-        ).pack(side="left", padx=(0, 6))
-        ttk.Radiobutton(
-            rb_row, text="🎯 Origine (0,0)", value="origin", variable=self.var_map_click_mode
-        ).pack(side="left")
 
-        self.canvas_minimap = ZoomCanvas(f_prev, self._refresh_all_map_canvases)
+
+
+        self.canvas_minimap = ZoomCanvas(f_prev, self._refresh_all_map_canvases,view_w=336,view_h=336)
         self.canvas_minimap.toolbar(f_prev).pack(fill="x")
         self.canvas_minimap.pack(pady=6)
         self.canvas_minimap.bind("<Button-1>", self._on_click_tab2_minimap)
         self.canvas_minimap.bind("<B1-Motion>", self._on_click_tab2_minimap)
 
-        ttk.Label(
+        preview_legend=ttk.Label(
             f_prev,
             text=(
                 "Légende visuelle sur la Minimap :\n"
@@ -1858,20 +2657,23 @@ class ModStudioApp(ctk.CTk):
             ),
             justify="left",
             font=("Segoe UI", 8),
-        ).pack(anchor="w", padx=4, pady=4)
+        )
+        preview_legend.pack(anchor="w",padx=4,pady=4)
+        self._advanced_pack_widgets.append((preview_legend,dict(anchor="w",padx=4,pady=4)))
+        self.map_mode_frame=mode_frame
 
         f_entry = ttk.LabelFrame(
             right, text="Aperçu de la map reliée (clic = placer le point d'arrivée)",
             style="Section.TLabelframe", padding=6,
         )
-        f_entry.pack(fill="both", expand=True, pady=(6, 0))
+        right.add(f_entry,text="Map reliée")
         self.var_prev_mode = tk.StringVar(value="main")
         row_pm = ttk.Frame(f_entry)
-        row_pm.pack(fill="x", pady=(0, 3))
+
         ttk.Label(row_pm, text="Aperçu de :", font=("Segoe UI", 8, "bold")).pack(side="left")
         ttk.Radiobutton(row_pm, text="Connexion principale", value="main",
                         variable=self.var_prev_mode).pack(side="left", padx=4)
-        ttk.Radiobutton(row_pm, text="Porte supplémentaire (formulaire 3b)", value="extra",
+        ttk.Radiobutton(row_pm, text="Autre porte", value="extra",
                         variable=self.var_prev_mode).pack(side="left", padx=4)
         self.canvas_entry = tk.Canvas(f_entry, width=256, height=256, bg="#252526", highlightthickness=1, cursor="crosshair")
         self.canvas_entry.pack()
@@ -1900,19 +2702,54 @@ class ModStudioApp(ctk.CTk):
     # -----------------------------------------------------------------------
     # ONGLET 3 : PLACER DES PNJ (SANS CHAMP D'INSTANCE CONFUS + GESTION QUEUE)
     # -----------------------------------------------------------------------
+        for variable in (self.var_direct_link,self.var_entry_map,self.var_map_door_x,self.var_map_door_z):
+            variable.trace_add('write',lambda *_:self._refresh_unified_doors())
+        self._refresh_unified_doors()
+        self._new_unified_door()
+        self.map_tabs.bind('<<NotebookTabChanged>>',self._on_map_page_changed)
+        self._on_map_page_changed()
+
+    def _on_map_page_changed(self,*_):
+        selected=self.map_tabs.select()
+        page=next((key for key,value in self.map_pages.items() if str(value)==selected),'visual')
+        if page=='worldmap':
+            self.map_identity_bar.pack_forget()
+        else:
+            self.map_identity_bar.pack(fill='x',before=self.map_tabs)
+        self.map_preview_host.grid_forget()
+        if page in ('visual','doors'):
+            self.map_preview_host.grid(in_=self.map_pages[page],row=0,column=1,sticky="n",padx=6)
+            if page=='visual':
+                self.map_preview_tabs.hide(1)
+                self.map_mode_frame.pack_forget()
+            else:
+                self.map_preview_tabs.add(self.map_preview_tabs.winfo_children()[1],text="Map reliée")
+                self.map_mode_frame.pack(fill="x",before=self.canvas_minimap.master.winfo_children()[1])
+        self.btn_queue_map.pack_forget()
+        self.btn_queue_worldmap.pack_forget()
+        if page=='worldmap':
+            self.btn_queue_worldmap.pack(side="right")
+            self._schedule_worldmap_preview()
+        else:
+            self.btn_queue_map.pack(side="right")
+
     def _build_tab_npc(self):
-        frame = ttk.Frame(self.tab_npc)
-        frame.pack(fill="both", expand=True)
-        frame.columnconfigure(0, weight=1)
-        frame.columnconfigure(1, weight=1)
+        self.npc_tabs,self.npc_pages,npc_footer=self._editor_pages(self.tab_npc,[
+            ('appearance','Personnage'),('placement','Placement'),('dialogue','Dialogue')])
+        for page in self.npc_pages.values():
+            page.columnconfigure(1,weight=0)
+        frame=self.npc_pages['placement']
+        placement_body=self._local_scroll(frame)
+        appearance_body=self._local_scroll(self.npc_pages['appearance'])
+        dialogue_body=self._local_scroll(self.npc_pages['dialogue'])
 
         left = ttk.LabelFrame(
-            frame,
-            text="1. Choisissez la Map cible & Cliquez sur la Minimap pour placer le PNJ",
+            placement_body,
+            text="Placement sur la map",
             style="Section.TLabelframe",
             padding=10,
         )
-        left.grid(row=0, column=0, sticky="nsew", padx=(0, 6))
+        left.pack(fill="both",expand=True)
 
         map_sel_row = ttk.Frame(left)
         map_sel_row.pack(fill="x", pady=(0, 6))
@@ -1982,19 +2819,19 @@ class ModStudioApp(ctk.CTk):
 
         # Colonne droite : Choix visuel du PNJ + Dialogue + Ajout a la file
         right = ttk.LabelFrame(
-            frame, text="2. Choix du PNJ (Mini-Corps Map 32×32) & Dialogue", style="Section.TLabelframe", padding=10
+            dialogue_body, text="Dialogue du personnage", style="Section.TLabelframe", padding=10
         )
-        right.grid(row=0, column=1, sticky="nsew", padx=(6, 0))
+        right.pack(fill="both",expand=True)
         right.columnconfigure(0, weight=1)
 
-        npc_block = ttk.Frame(right)
-        npc_block.grid(row=0, column=0, sticky="ew")
+        npc_block = ttk.Frame(appearance_body)
+        npc_block.pack(fill="x")
         npc_pick_row = ttk.Frame(npc_block)
         npc_pick_row.pack(fill="x", pady=(0, 8))
 
-        self.lbl_npc_body = tk.Label(npc_pick_row, width=64, height=64, bg="#2d2d30", relief="solid", bd=1)
+        self.lbl_npc_body = tk.Label(npc_pick_row, image=self._placeholder_photo, width=64, height=64, bg="#2d2d30", relief="solid", bd=1)
         self.lbl_npc_body.pack(side="left", padx=(0, 6))
-        self.lbl_npc_portrait = tk.Label(npc_pick_row, width=64, height=64, bg="#2d2d30", relief="solid", bd=1)
+        self.lbl_npc_portrait = tk.Label(npc_pick_row, image=self._placeholder_photo, width=64, height=64, bg="#2d2d30", relief="solid", bd=1)
         self.lbl_npc_portrait.pack(side="left", padx=(0, 10))
 
         npc_info = ttk.Frame(npc_pick_row)
@@ -2014,7 +2851,7 @@ class ModStudioApp(ctk.CTk):
 
         outfit_row = ttk.Frame(npc_block)
         outfit_row.pack(fill="x", pady=(0, 8))
-        self.lbl_npc_outfit_img = tk.Label(outfit_row, width=64, height=64, bg="#2d2d30", relief="solid", bd=1)
+        self.lbl_npc_outfit_img = tk.Label(outfit_row, image=self._placeholder_photo, width=64, height=64, bg="#2d2d30", relief="solid", bd=1)
         self.lbl_npc_outfit_img.pack(side="left", padx=(0, 6))
         outfit_info = ttk.Frame(outfit_row)
         outfit_info.pack(side="left", fill="x", expand=True)
@@ -2034,15 +2871,15 @@ class ModStudioApp(ctk.CTk):
 
         self.var_npc_create_new = tk.BooleanVar(value=True)
         row_new = ttk.Frame(npc_block)
-        row_new.pack(fill="x")
+        row_new.pack(fill="x",before=npc_pick_row,pady=(0,12))
         ttk.Label(row_new, text="Type de PNJ (ce choix change les options) :", font=("Segoe UI", 8, "bold")).pack(anchor="w")
         ttk.Radiobutton(
             row_new, variable=self.var_npc_create_new, value=False,
-            text="Personnage EXISTANT, tel quel (apparence d'origine : sprites complets possibles)",
+            text="Utiliser un personnage existant",
         ).pack(anchor="w")
         ttk.Radiobutton(
             row_new, variable=self.var_npc_create_new, value=True,
-            text="Apparence COMPOSÉE (une tête + une tenue au choix) — occupe l'une des 51 places de PNJ qui parlent",
+            text="Composer une tête et une tenue",
         ).pack(anchor="w")
         self.lbl_npc_mode_note = ttk.Label(row_new, text="", font=("Segoe UI", 8), foreground="#555555",
                                            wraplength=480, justify="left")
@@ -2058,7 +2895,7 @@ class ModStudioApp(ctk.CTk):
         self.var_npc_use_dlg = tk.BooleanVar(value=True)
         ttk.Checkbutton(
             right,
-            text="Donner un dialogue personnalisé à ce PNJ (décochez pour garder son texte d'origine)",
+            text="Personnaliser le dialogue",
             variable=self.var_npc_use_dlg,
         ).grid(row=1, column=0, sticky="w", pady=(6, 4))
 
@@ -2093,6 +2930,12 @@ class ModStudioApp(ctk.CTk):
         self.txt_npc_dlg.grid(row=2, column=0, columnspan=2, sticky="ew")
         self.txt_npc_dlg.bind("<KeyRelease>", lambda _e: self._on_bubble_edit())
         self._refresh_bubbles(select=0)
+        self._npc_dialog_widgets=list(right.grid_slaves(row=2))+[dlg_box]
+        def dialogue_enabled(*_):
+            for widget in self._npc_dialog_widgets:
+                widget.grid() if self.var_npc_use_dlg.get() else widget.grid_remove()
+        self.var_npc_use_dlg.trace_add('write',dialogue_enabled)
+        dialogue_enabled()
 
         ttk.Label(
             right,
@@ -2104,21 +2947,22 @@ class ModStudioApp(ctk.CTk):
             font=("Segoe UI", 8),
             foreground="#555555",
         ).grid(row=4, column=0, sticky="w", pady=6)
+        self._advanced_grid_widgets.extend(right.grid_slaves(row=4))
 
         self.var_npc_replace_all = tk.BooleanVar(value=False)
         ttk.Checkbutton(
-            right,
-            text="Effacer les anciens PNJ déjà enregistrés dans la ROM sur cette map avant d'ajouter",
+            placement_body,
+            text="Remplacer les PNJ déjà présents sur cette map",
             variable=self.var_npc_replace_all,
-        ).grid(row=5, column=0, sticky="w", pady=4)
+        ).pack(anchor="w",pady=8)
 
         self.btn_queue_npc = ttk.Button(
-            right,
-            text="➕ Ajouter ce PNJ à la File d'attente (Queue)",
+            npc_footer,
+            text="Ajouter le PNJ au projet",
             style="Accent.TButton",
             command=self._on_queue_add_npc,
         )
-        self.btn_queue_npc.grid(row=6, column=0, sticky="ew", pady=(10, 4))
+        self.btn_queue_npc.pack(side="right")
 
         self._refresh_all_map_canvases()
 
@@ -2129,16 +2973,16 @@ class ModStudioApp(ctk.CTk):
         self.editing_queue_index = idx
         if idx is None:
             self.lbl_edit_banner.pack_forget()
-            self.btn_queue_player.configure(text="➕ Ajouter ce Joueur à la File d'attente (Queue)")
-            self.btn_queue_map.configure(text="➕ Ajouter cette Map 3D à la File d'attente (Queue)")
-            self.btn_queue_npc.configure(text="➕ Ajouter ce PNJ à la File d'attente (Queue)")
+            self.btn_queue_player.configure(text="Ajouter le joueur au projet")
+            self.btn_queue_map.configure(text="Ajouter la map au projet")
+            self.btn_queue_npc.configure(text="Ajouter le PNJ au projet")
         else:
             item = self.pending_queue[idx]
             self.lbl_edit_banner.configure(text=f"✏️ Mode Édition : modification de #{idx + 1} ({item['title']})")
             self.lbl_edit_banner.pack(fill="x", pady=(0, 4), before=self.tree_queue.master)
-            self.btn_queue_player.configure(text=f"💾 Enregistrer les modifications du Joueur (#{idx + 1})")
-            self.btn_queue_map.configure(text=f"💾 Enregistrer les modifications de la Map (#{idx + 1})")
-            self.btn_queue_npc.configure(text=f"💾 Enregistrer les modifications du PNJ (#{idx + 1})")
+            self.btn_queue_player.configure(text=f"Enregistrer le joueur")
+            self.btn_queue_map.configure(text=f"Enregistrer la map")
+            self.btn_queue_npc.configure(text=f"Enregistrer le PNJ")
 
     def _slot_label(self, map_name: str, title: str | None = None) -> str:
         _, a, default = next(x for x in CUSTOM_MAP_SLOTS if x[0] == map_name)
@@ -2208,21 +3052,22 @@ class ModStudioApp(ctk.CTk):
         loose_groups = {
             "player": ("group:players", "⚽ Joueurs"),
             "npc": ("group:npcs", "🚶 PNJ sans map du projet"),
+            "worldmap": ("group:worldmap", "🌍 Destinations sur les cartes des villes"),
             "npc_remove": ("group:npcrm", "🗑 Retraits de PNJ sans map du projet"),
         }
         for idx, item in enumerate(self.pending_queue):
             kind = item["kind"]
             if kind == "map":
                 continue
-            target = item.get("target_map") if kind in ("npc", "npc_remove") else item.get("custom_map")
+            target = item.get("target_map") if kind in ("npc", "npc_remove", "worldmap") else item.get("custom_map")
             parent = map_nodes.get(target)
             if parent is None:
                 group_iid, group_text = loose_groups[kind]
                 if not self.tree_queue.exists(group_iid):
                     self.tree_queue.insert("project", "end", iid=group_iid, text=group_text, open=True)
                 parent = group_iid
-            icon = {"npc": "🚶", "npc_remove": "🗑"}.get(kind, "⚽")
-            label = {"npc": "PNJ", "npc_remove": "Retrait PNJ"}.get(kind, "Joueur")
+            icon = {"npc": "🚶", "npc_remove": "🗑", "worldmap": "🌍"}.get(kind, "⚽")
+            label = {"npc": "PNJ", "npc_remove": "Retrait PNJ", "worldmap": "Destination"}.get(kind, "Joueur")
             self.tree_queue.insert(parent, "end", iid=f"item:{idx}", text=f"{icon} {item['title']}", tags=(kind,),
                                    values=(label, "", item["target_desc"]))
 
@@ -2241,11 +3086,12 @@ class ModStudioApp(ctk.CTk):
         maps = [x for x in self.pending_queue if x.get("kind") == "map"]
         players = [x for x in self.pending_queue if x.get("kind") == "player"]
         npcs = [x for x in self.pending_queue if x.get("kind") == "npc"]
-        doors = sum(1 + len(x.get("extra_doors", [])) for x in maps)
+        destinations = sum(x.get("kind") == "worldmap" for x in self.pending_queue)
+        doors = sum(int(x.get("direct_link",True)) + len(x.get("extra_doors", [])) for x in maps)
         errors = self._validate_project() if self.pending_queue else []
         summary = (
             f"{len(maps)} map(s) • {doors} porte(s) • "
-            f"{len(npcs)} PNJ • {len(players)} joueur(s)"
+            f"{len(npcs)} PNJ • {len(players)} joueur(s) • {destinations} destination(s)"
         )
         if not self.pending_queue:
             self.lbl_project_health.configure(
@@ -2279,13 +3125,13 @@ class ModStudioApp(ctk.CTk):
         desc = self.txt_desc.get("1.0", "end-1c").strip()
         if not full_name or not short_name:
             raise ValueError("Le nom complet et le nom court sont obligatoires.")
-        full_name.encode("ascii")
-        short_name.encode("ascii")
-        desc.encode("ascii")
+        add_character.enc(full_name,32)
+        add_character.enc(short_name,16)
+        add_character.enc(desc,128)
         if len(full_name) >= 32:
-            raise ValueError("Nom complet trop long (max 31 caractères ASCII).")
+            raise ValueError("Nom complet trop long (max 31 caractères).")
         if len(short_name) >= 16:
-            raise ValueError("Nom court trop long (max 15 caractères ASCII).")
+            raise ValueError("Nom court trop long (max 15 caractères).")
 
         elem = int(self.var_element.get().split("-")[0].strip())
         pos_str = self.var_position.get()
@@ -2308,8 +3154,19 @@ class ModStudioApp(ctk.CTk):
             moves.append([mid, int(v_l.get()), v_m.get()])
         moves.sort(key=lambda x: x[1])
 
+        challenge_count=int(self.var_recruit_wins.get())
+        level_text=self.var_recruit_level.get().strip()
+        challenge_level=None if level_text=='Comme le modèle' else int(level_text)
+        if challenge_level is not None and not 1<=challenge_level<=99:
+            raise ValueError('Niveau de l’équipe adverse : choisis de 1 à 99.')
+        challenge_rules=[recruitment_challenges.rule_from_choice(var.get())
+                         for var in self.var_recruit_rules[:challenge_count]]
+        direction=float(self.var_recruit_direction.get())
+        if not math.isfinite(direction) or not 0<=direction<360:
+            raise ValueError('Orientation du joueur : choisis un angle de 0° à 359°.')
         texts = {}
-        for num, w in self.dlg_widgets.items():
+        for num in recruitment_challenges.LABELS[challenge_count]:
+            w=self.dlg_widgets[num]
             txt = w.get("1.0", "end-1c").strip()
             for line in txt.split("\n"):
                 if len(line) > 44:
@@ -2341,12 +3198,35 @@ class ModStudioApp(ctk.CTk):
             "elem_str": self.var_element.get(),
             "pos_str": pos_str,
             "pos_byte": pos_byte,
+            "gender": player_profile.GENDERS[self.var_gender.get()],
+            "age": player_profile.GRADES[self.var_grade.get()],
+            "school": next((value for label,value in self.db.school_choices if label==self.var_school.get()),None),
             "app_idx": app_idx,
+            "body_shape": player_profile.BODY_SHAPES[self.var_body_shape.get()],
+            "custom_head_blend": self.var_custom_head_blend.get().strip(),
+            "custom_portrait": self.var_custom_portrait.get().strip(),
+            "custom_icon": self.var_custom_icon.get().strip(),
+            "custom_portrait_png": self.custom_portrait_png if not self.var_custom_portrait.get().strip() else None,
+            "custom_icon_png": self.custom_icon_png if not self.var_custom_icon.get().strip() else None,
+            "custom_portrait_source": self.custom_portrait_source,
+            "custom_icon_source": self.custom_icon_source,
+            "custom_sprite": self.var_custom_sprite.get().strip(),
+            "sprite_head_shape": self.sprite_head_shape,
+            "sprite_palette_source": self.sprite_palette_source,
+            "sprite_palette_colors": self.sprite_palette_colors,
+            "native_challenge_team": bool(self.var_custom_head_blend.get().strip()) or self.db.location_details.get(scene_id,{}).get('script_team') not in add_character.CHALLENGE_TEAM_KEYS,
+            "challenge_team_template": self.db.location_details.get(scene_id,{}).get('challenge_team_template'),
+            "search_model_id": self.db.location_details.get(scene_id,{}).get('search_model_id'),
+            "challenge_count": challenge_count,
+            "challenge_level": challenge_level,
+            "challenge_rules": challenge_rules,
+            "recruit_direction": direction,
             "loc_str": loc_str,
             "scene_id": scene_id,
             "pe": pe,
             "pt": pt,
             "stats": stats,
+            "stat_generator": dict(role=self.var_gen_role.get(),level=self.var_gen_level.get(),assets=[name for name,var in self.gen_assets.items() if var.get()]),
             "moves": moves,
             "texts": texts,
             "use_custom_map": use_custom_map,
@@ -2406,42 +3286,50 @@ class ModStudioApp(ctk.CTk):
 
         conn_label = self.var_entry_connection.get()
         entry_map = self.var_entry_map.get().strip()
-        if not re.fullmatch(r"mr\d\d[a-z]\d\d", entry_map):
+        direct_link=self.var_direct_link.get()
+        if direct_link and not re.fullmatch(r"mr\d\d[a-z]\d\d", entry_map):
             messagebox.showerror("Map reliée", f"Nom de map invalide : '{entry_map}'\n(format attendu : mr10b05)")
             return
-        if entry_map == dest_map:
+        if direct_link and entry_map == dest_map:
             messagebox.showerror("Map reliée", "Une map ne peut pas être reliée à elle-même.")
             return
-        try:
-            entry_door = int(self.var_entry_door.get())
-            ret_xyz = (float(self.var_ret_x.get()), float(self.var_ret_y.get()), float(self.var_ret_z.get()))
-            spawn_x = float(self.var_map_spawn_x.get())
-            spawn_y = float(self.var_map_spawn_y.get())
-            spawn_z = float(self.var_map_spawn_z.get())
-            door_x = float(self.var_map_door_x.get())
-            door_y = float(self.var_map_door_y.get())
-            door_z = float(self.var_map_door_z.get())
-            door_lx = float(self.var_map_door_lx.get())
-            door_ly = float(self.var_map_door_ly.get())
-            door_lz = float(self.var_map_door_lz.get())
-        except (tk.TclError, ValueError):
-            messagebox.showerror("Portes / Spawn", "Une valeur numérique de la section 3 est invalide.")
-            return
-        # Le spawn ne doit pas etre dans la zone de la porte, sinon on ressort aussitot.
-        if (abs(spawn_x - door_x) <= door_lx / 2 and abs(spawn_z - door_z) <= door_lz / 2
-                and abs(spawn_y - door_y) <= door_ly):
-            if not messagebox.askyesno(
-                "Spawn dans la porte",
-                "Le point de spawn est à l'intérieur de la zone de la porte de sortie :\n"
-                "Mark ressortirait immédiatement.\n\nAjouter quand même ?",
-            ):
+        if direct_link:
+            try:
+                entry_door = int(self.var_entry_door.get())
+                ret_xyz = (float(self.var_ret_x.get()), float(self.var_ret_y.get()), float(self.var_ret_z.get()))
+                spawn_x = float(self.var_map_spawn_x.get())
+                spawn_y = float(self.var_map_spawn_y.get())
+                spawn_z = float(self.var_map_spawn_z.get())
+                door_x = float(self.var_map_door_x.get())
+                door_y = float(self.var_map_door_y.get())
+                door_z = float(self.var_map_door_z.get())
+                door_lx = float(self.var_map_door_lx.get())
+                door_ly = float(self.var_map_door_ly.get())
+                door_lz = float(self.var_map_door_lz.get())
+            except (tk.TclError, ValueError):
+                messagebox.showerror("Portes / Spawn", "Une valeur numérique de la section 3 est invalide.")
                 return
+            # Le spawn ne doit pas etre dans la zone de la porte, sinon on ressort aussitot.
+            if direct_link and (abs(spawn_x - door_x) <= door_lx / 2 and abs(spawn_z - door_z) <= door_lz / 2
+                    and abs(spawn_y - door_y) <= door_ly):
+                if not messagebox.askyesno(
+                    "Spawn dans la porte",
+                    "Le point de spawn est à l'intérieur de la zone de la porte de sortie :\n"
+                    "Mark ressortirait immédiatement.\n\nAjouter quand même ?",
+                ):
+                    return
+        else:
+            entry_door=8
+            ret_xyz=(15.0,0.0,-29.5)
+            spawn_x,spawn_y,spawn_z=-0.03,0.0,19.15
+            door_x,door_y,door_z=0.0,0.0,22.5
+            door_lx,door_ly,door_lz=24.0,4.0,3.0
         enable_enc = bool(self.var_enable_encounters.get())
 
         item = {
             "kind": "map",
             "title": f"{dest_map} ({map_title})",
-            "target_desc": f"<-> {entry_map}" + (f" (+{len(self.extra_doors)} porte(s))" if self.extra_doors else "")
+            "target_desc": f"{int(direct_link)+len(self.extra_doors)} porte(s)"
                            + f" • {'⚽ Défis' if enable_enc else 'Sans défis'}",
             "dest_map": dest_map,
             "dest_a": dest_a,
@@ -2457,6 +3345,7 @@ class ModStudioApp(ctk.CTk):
             "scale_x": float(self.var_scale_x.get()),
             "scale_z": float(self.var_scale_z.get()),
             "conn_label": conn_label,
+            "direct_link": direct_link,
             "entry_map": entry_map,
             "entry_door": entry_door,
             "return_xyz": list(ret_xyz),
@@ -2490,7 +3379,8 @@ class ModStudioApp(ctk.CTk):
             else:
                 self.pending_queue.append(item)
                 self.log(
-                    f"➕ Map '{dest_map}' ({map_title}) reliée à {entry_map} ajoutée à la file d'attente !"
+                    f"➕ Map '{dest_map}' ({map_title}) ajoutée : "
+                    + (f"liaison avec {entry_map}." if direct_link else "sans liaison principale ; ajoute un accès par carte ou une autre porte.")
                 )
 
         # Selectionner automatiquement cette map dans les onglets PNJ et Joueur !
@@ -2498,6 +3388,350 @@ class ModStudioApp(ctk.CTk):
         self.var_recruit_map_name.set(dest_map)
         self.var_custom_map_slot.set(AUTO_SLOT)
         self._refresh_queue_ui()
+
+    def _build_worldmap_controls(self, parent):
+        ttk.Label(parent,text="Facultatif : crée un lieu sur une carte de ville.\nUne map reliée à une autre map peut s’en passer.",wraplength=440,foreground="#64748b").pack(anchor="w",pady=(0,8))
+        self.worldmap_detail_tabs=ttk.Notebook(parent)
+        self.worldmap_detail_tabs.pack(fill="both",expand=True)
+        place_page=ttk.Frame(self.worldmap_detail_tabs,padding=6)
+        exits_page=ttk.Frame(self.worldmap_detail_tabs,padding=6)
+        self.worldmap_detail_tabs.add(place_page,text="Lieu")
+        self.worldmap_detail_tabs.add(exits_page,text="Entrée & sorties")
+        frame = ttk.LabelFrame(place_page, text="Lieu sur la carte de ville", style="Section.TLabelframe", padding=8)
+        frame.pack(fill="x", pady=(0, 6))
+        frame.columnconfigure(1, weight=1)
+        self.worldmap_vars = {}
+        fields = [("city", "Ville", "Tokyo"), ("label", "Nom affiché", "College"),
+                  ("target_map", "Map à rejoindre", "mr99i05")]
+        for row,(key,label,value) in enumerate(fields):
+            ttk.Label(frame, text=label).grid(row=row,column=0,sticky="w",pady=2)
+            var=tk.StringVar(value=value)
+            self.worldmap_vars[key]=var
+            if key=="city":
+                ttk.Combobox(frame,textvariable=var,values=list(worldmap_destination.CITIES.values()),state="readonly",width=18).grid(row=row,column=1,sticky="w",padx=6)
+            elif key=="label":
+                for caption in frame.grid_slaves(row=row):
+                    caption.grid_remove()
+                label_holder=ttk.Frame(frame)
+                label_holder.grid(row=row,column=0,columnspan=2,sticky="w",padx=6,pady=6)
+                ttk.Label(label_holder,text="Nom affiché").pack(anchor="w")
+                self.worldmap_label_text=tk.Text(label_holder,width=30,height=3,wrap="none",font=("Segoe UI",10),undo=True)
+                self.worldmap_label_text.pack(anchor="w")
+                self.worldmap_label_text.insert("1.0",value)
+                ttk.Label(label_holder,text="Entrée : nouvelle ligne · 3 lignes maximum").pack(anchor="w")
+                styles=ttk.Frame(label_holder)
+                styles.pack(anchor="w",pady=3)
+                for style_key,caption,default,low,high in [('label_scale','Taille %',100,50,200),('letter_spacing','Lettres px',1,-1,3),('line_gap','Lignes px',2,0,8)]:
+                    ttk.Label(styles,text=caption).pack(side="left",padx=(0,3))
+                    style_var=tk.IntVar(value=default)
+                    self.worldmap_vars[style_key]=style_var
+                    ttk.Spinbox(styles,textvariable=style_var,from_=low,to=high,width=4).pack(side="left",padx=(0,8))
+                self.worldmap_vars['compact']=tk.BooleanVar(value=False)
+                ttk.Checkbutton(label_holder,text="Cadre ajusté au texte",variable=self.worldmap_vars['compact']).pack(anchor="w")
+                self._worldmap_label_sync=False
+                def text_changed(event=None):
+                    if self.worldmap_label_text.edit_modified():
+                        if not self._worldmap_label_sync:
+                            var_label=self.worldmap_vars['label']
+                            var_label.set(self.worldmap_label_text.get("1.0","end-1c"))
+                        self.worldmap_label_text.edit_modified(False)
+                def value_changed(*_):
+                    value=self.worldmap_vars['label'].get()
+                    if self.worldmap_label_text.get("1.0","end-1c")!=value:
+                        self._worldmap_label_sync=True
+                        self.worldmap_label_text.delete("1.0","end")
+                        self.worldmap_label_text.insert("1.0",value)
+                        self.worldmap_label_text.edit_modified(False)
+                        self._worldmap_label_sync=False
+                self.worldmap_label_text.bind("<<Modified>>",text_changed)
+                var.trace_add('write',value_changed)
+            else:
+                ttk.Entry(frame,textvariable=var,width=22).grid(row=row,column=1,sticky="w",padx=6)
+        specifications = [("point","Position du libellé (pixels X / Y)",[160,136]),
+                          ("arrival","Arrivée dans la map (X / Y / Z)",[-9.5,4.8,-26]),
+                          ("exit_position","Sortie vers la carte (X / Y / Z)",[-9.5,4.8,-29]),
+                          ("exit_size","Taille de la sortie (X / Y / Z)",[3,3,4])]
+        arrival_frame=ttk.LabelFrame(exits_page,text="Apparition depuis la carte",style="Section.TLabelframe",padding=6)
+        arrival_frame.pack(fill="x",pady=(0,8))
+        exit_frame=ttk.Frame(exits_page)
+        for row,(key,label,values) in enumerate(specifications,3):
+            owner=exit_frame if key.startswith('exit_') else arrival_frame if key=='arrival' else frame
+            field=ttk.Frame(owner)
+            field.grid(row=row,column=0,columnspan=2,sticky="ew",pady=3)
+            ttk.Label(field,text=label).pack(anchor="w")
+            bar=ttk.Frame(field)
+            bar.pack(anchor="w")
+            self.worldmap_vars[key]=[]
+            for value in values:
+                var=tk.DoubleVar(value=value)
+                self.worldmap_vars[key].append(var)
+                ttk.Entry(bar,textvariable=var,width=7).pack(side="left",padx=(0,3))
+        self._build_worldmap_exit_list(exits_page)
+        ttk.Button(arrival_frame,text="Placer l’arrivée sur la minimap →",command=lambda:self.worldmap_views.select(self.worldmap_arrival_preview)).grid(row=6,column=0,columnspan=2,sticky='ew',pady=6)
+        self.worldmap_vars['direction']=tk.DoubleVar(value=0)
+        ttk.Label(arrival_frame,text="Orientation à l’arrivée (degrés)").grid(row=7,column=0,sticky="w")
+        ttk.Entry(arrival_frame,textvariable=self.worldmap_vars['direction'],width=7).grid(row=7,column=1,sticky="w",padx=6)
+        for row in (0,2):
+            widgets=list(frame.grid_slaves(row=row))
+            field=ttk.Frame(frame)
+            field.grid(row=row,column=0,columnspan=2,sticky='ew',padx=6,pady=3)
+            for widget in widgets:
+                widget.grid_forget()
+                widget.grid(in_=field,row=0 if isinstance(widget,ttk.Label) else 1,column=0,sticky='w')
+        ttk.Label(frame,text="Un lieu ajouté par ville. Les sorties se règlent dans le sous-menu voisin.",wraplength=310,foreground="#64748b").grid(row=8,column=0,columnspan=2,sticky="w",pady=6)
+        self.btn_queue_worldmap=ttk.Button(self.map_footer,text="Enregistrer le lieu sur la carte",style="Accent.TButton",command=self._on_queue_add_worldmap)
+        self.btn_queue_worldmap.pack(side="right")
+        self._worldmap_preview_cache = {}
+        self._worldmap_preview_job = None
+        self.worldmap_views=ttk.Notebook(self.worldmap_preview_host)
+        self.worldmap_views.pack(fill='both',expand=True)
+        city_preview=ttk.Frame(self.worldmap_views)
+        self.worldmap_views.add(city_preview,text='Carte de ville')
+        preview_parent=city_preview
+        self.worldmap_canvas = ZoomCanvas(preview_parent, self._redraw_worldmap_preview,
+                                          view_w=384, view_h=288, image_size=(256,192))
+        self.worldmap_canvas.pack(anchor="nw",pady=(8,0))
+        self.worldmap_canvas.bind("<Button-1>", self._place_worldmap_point)
+        self.worldmap_canvas.toolbar(preview_parent).pack(anchor="w",pady=4)
+        self.worldmap_preview_status = ttk.Label(preview_parent,text="Clique sur la carte pour placer le libellé.",wraplength=350)
+        self.worldmap_preview_status.pack(anchor="w")
+        for key in ('city','label','point','label_scale','letter_spacing','line_gap','compact'):
+            variables=self.worldmap_vars[key]
+            for variable in variables if isinstance(variables,list) else [variables]:
+                variable.trace_add('write',self._schedule_worldmap_preview)
+        self.worldmap_arrival_preview=MapPreview(self.worldmap_views,self,self._worldmap_arrival_state,self._place_worldmap_arrival,title='Arrivée dans la zone',size=320,get_direction=lambda:self.worldmap_vars['direction'].get())
+        self.worldmap_exit_preview=MapPreview(self.worldmap_views,self,self._worldmap_exit_state,self._place_worldmap_exit,title='Sortie vers la carte',size=320)
+        self.worldmap_views.add(self.worldmap_arrival_preview,text='Arrivée')
+        self.worldmap_views.add(self.worldmap_exit_preview,text='Sortie vers la carte')
+        watched=[self.worldmap_vars['target_map'],self.var_base_rom]
+        self.worldmap_arrival_preview.watch(*watched,*self.worldmap_vars['arrival'],self.worldmap_vars['direction'])
+        self.worldmap_exit_preview.watch(*watched,*self.worldmap_vars['exit_position'],*self.worldmap_vars['exit_size'])
+        self.worldmap_exit_tree.bind('<<TreeviewSelect>>',lambda event:self.worldmap_exit_preview.schedule())
+        self.worldmap_detail_tabs.bind('<<NotebookTabChanged>>',lambda event:self.worldmap_views.select(self.worldmap_arrival_preview if self.worldmap_detail_tabs.index('current')==1 else city_preview))
+        self.var_base_rom.trace_add('write',self._schedule_worldmap_preview)
+        self._schedule_worldmap_preview()
+
+    def _worldmap_arrival_state(self):
+        return self.worldmap_vars['target_map'].get().strip(),tuple(v.get() for v in self.worldmap_vars['arrival']),None,True
+
+    def _place_worldmap_arrival(self,x,z):
+        self.worldmap_vars['arrival'][0].set(x)
+        self.worldmap_vars['arrival'][2].set(z)
+
+    def _worldmap_exit_state(self):
+        selection=self.worldmap_exit_tree.selection()
+        if selection:
+            item=self.worldmap_extra_exits[int(selection[0])]
+            return item['target_map'],item['exit_position'],item['exit_size'],True
+        return self.worldmap_vars['target_map'].get().strip(),None,None,False
+
+    def _place_worldmap_exit(self,x,z):
+        selection=self.worldmap_exit_tree.selection()
+        if selection:
+            index=int(selection[0])
+            self.worldmap_extra_exits[index]['exit_position'][0]=x
+            self.worldmap_extra_exits[index]['exit_position'][2]=z
+            self._refresh_worldmap_exit_list()
+            self.worldmap_exit_tree.selection_set(str(index))
+        else:
+            return
+
+    def _open_scale_calculator(self):
+        dialog=tk.Toplevel(self)
+        dialog.title('Calculer la calibration depuis Blender')
+        dialog.transient(self)
+        dialog.grab_set()
+        body=ttk.Frame(dialog,padding=16)
+        body.pack(fill='both',expand=True)
+        tabs=ttk.Notebook(body)
+        tabs.pack(fill='both',expand=True)
+        dimensions=ttk.Frame(tabs,padding=10)
+        corners=ttk.Frame(tabs,padding=10)
+        tabs.add(dimensions,text='Largeur & profondeur')
+        tabs.add(corners,text='Coins exacts')
+        ttk.Label(dimensions,text="Recopie les dimensions X et Y de la partie montrée sur la minimap.\nL’origine reste inchangée. Pour la recalculer aussi, utilise Coins exacts.",wraplength=430).grid(row=0,column=0,columnspan=2,sticky='w',pady=(0,10))
+        sizes=[]
+        for row,(caption,default) in enumerate([('Largeur Blender (X)',64),('Profondeur Blender (Y)',64),('Largeur utile de l’image (px)',256),('Hauteur utile de l’image (px)',256)],1):
+            ttk.Label(dimensions,text=caption).grid(row=row,column=0,sticky='w',pady=4)
+            variable=tk.DoubleVar(value=default)
+            sizes.append(variable)
+            ttk.Entry(dimensions,textvariable=variable,width=12).grid(row=row,column=1,padx=8)
+        ttk.Label(corners,text="Limites de la partie visible. Blender Y devient -Z dans le Studio.\nLes bords en pixels permettent de tenir compte d’un recadrage.",wraplength=430).grid(row=0,column=0,columnspan=2,sticky='w',pady=(0,10))
+        bounds=[]
+        for row,(caption,default) in enumerate([('Blender : X minimum',-32),('Blender : X maximum',32),('Blender : Y minimum',-32),('Blender : Y maximum',32),('Image : bord gauche (px)',0),('Image : bord haut (px)',0),('Image : bord droit (px)',256),('Image : bord bas (px)',256)],1):
+            ttk.Label(corners,text=caption).grid(row=row,column=0,sticky='w',pady=3)
+            variable=tk.DoubleVar(value=default)
+            bounds.append(variable)
+            ttk.Entry(corners,textvariable=variable,width=12).grid(row=row,column=1,sticky='w',padx=8)
+        result=ttk.Label(body,text='',wraplength=430)
+        result.pack(anchor='w',pady=8)
+        def apply():
+            try:
+                if tabs.index('current')==0:
+                    width,depth,px,py=[v.get() for v in sizes]
+                    _,_,sx,sz=calculate_calibration(0,width,0,depth,0,0,px,py)
+                    self.var_scale_x.set(round(sx,8))
+                    self.var_scale_z.set(round(sz,8))
+                else:
+                    calibration=calculate_calibration(*(v.get() for v in bounds))
+                    for variable,value in zip((self.var_orig_x,self.var_orig_y,self.var_scale_x,self.var_scale_z),calibration):
+                        variable.set(round(value) if variable in (self.var_orig_x,self.var_orig_y) else round(value,8))
+                self._refresh_all_map_canvases()
+                dialog.destroy()
+            except (ValueError,tk.TclError) as exc:result.configure(text=str(exc))
+        ttk.Button(body,text='Calculer et appliquer',style='Accent.TButton',command=apply).pack(fill='x')
+
+    def _build_worldmap_exit_list(self,parent):
+        self.worldmap_extra_exits=[dict(target_map=self.worldmap_vars['target_map'].get(),exit_position=[v.get() for v in self.worldmap_vars['exit_position']],exit_size=[v.get() for v in self.worldmap_vars['exit_size']])]
+        card=ttk.LabelFrame(parent,text="Sorties vers la carte",style="Section.TLabelframe",padding=6)
+        card.pack(fill="both",expand=True)
+        ttk.Label(card,text="Ajoute des sorties sur cette map ou sur des maps liées.\nElles reviennent toutes au même point de la carte de ville.\nUne seule apparition est définie ci-dessus, quelle que soit la sortie utilisée.",wraplength=340,foreground="#64748b").pack(anchor="w",pady=(0,8))
+        self.worldmap_exit_tree=ttk.Treeview(card,columns=('map','position'),show='headings',height=4,selectmode='browse')
+        self.worldmap_exit_tree.heading('map',text='Map')
+        self.worldmap_exit_tree.heading('position',text='Position X / Y / Z')
+        self.worldmap_exit_tree.column('map',width=85,stretch=False)
+        self.worldmap_exit_tree.column('position',width=190)
+        self.worldmap_exit_tree.pack(fill="x")
+        bar=ttk.Frame(card)
+        bar.pack(fill="x",pady=6)
+        ttk.Button(bar,text="Ajouter",command=self._worldmap_exit_dialog).pack(side="left")
+        ttk.Button(bar,text="Modifier",command=lambda:self._worldmap_exit_dialog(True)).pack(side="left",padx=4)
+        ttk.Button(bar,text="Retirer",command=self._remove_worldmap_exit).pack(side="left")
+        self.worldmap_exit_tree.bind('<Double-1>',lambda event:self._worldmap_exit_dialog(True))
+        self._refresh_worldmap_exit_list()
+
+    def _refresh_worldmap_exit_list(self):
+        self.worldmap_exit_tree.delete(*self.worldmap_exit_tree.get_children())
+        for index,item in enumerate(self.worldmap_extra_exits):
+            position=' / '.join(f'{float(v):g}' for v in item['exit_position'])
+            self.worldmap_exit_tree.insert('','end',iid=str(index),values=(item['target_map'],position))
+        if self.worldmap_extra_exits:
+            self.worldmap_exit_tree.selection_set('0')
+
+    def _remove_worldmap_exit(self):
+        selected=self.worldmap_exit_tree.selection()
+        if selected:
+            del self.worldmap_extra_exits[int(selected[0])]
+            self._refresh_worldmap_exit_list()
+
+    def _worldmap_exit_dialog(self,editing=False):
+        selected=self.worldmap_exit_tree.selection()
+        if editing and not selected:
+            return
+        index=int(selected[0]) if editing else None
+        item=self.worldmap_extra_exits[index] if editing else dict(target_map=self.worldmap_vars['target_map'].get(),exit_position=[0,0,0],exit_size=[3,3,4])
+        dialog=tk.Toplevel(self)
+        dialog.title('Sortie vers la carte de ville')
+        dialog.transient(self)
+        dialog.grab_set()
+        body=ttk.Frame(dialog,padding=16)
+        body.pack(fill="both",expand=True)
+        ttk.Label(body,text="Map depuis laquelle on sort").grid(row=0,column=0,sticky='w',pady=6)
+        name=tk.StringVar(value=item['target_map'])
+        ttk.Combobox(body,textvariable=name,values=[m for m,_,_ in CUSTOM_MAP_SLOTS],width=16).grid(row=0,column=1,sticky='w')
+        variables={}
+        for row,(key,title) in enumerate([('exit_position','Position X / Y / Z'),('exit_size','Taille X / Y / Z')],1):
+            ttk.Label(body,text=title).grid(row=row,column=0,sticky='w',pady=6)
+            values=ttk.Frame(body)
+            values.grid(row=row,column=1,sticky='w')
+            variables[key]=[]
+            for value in item[key]:
+                var=tk.DoubleVar(value=value)
+                variables[key].append(var)
+                ttk.Entry(values,textvariable=var,width=7).pack(side='left',padx=2)
+        def preview_state():
+            return name.get().strip(),tuple(v.get() for v in variables['exit_position']),tuple(v.get() for v in variables['exit_size']),True
+        def preview_place(x,z):
+            variables['exit_position'][0].set(x)
+            variables['exit_position'][2].set(z)
+        preview=MapPreview(body,self,preview_state,preview_place,title='Placer cette sortie',size=256)
+        preview.grid(row=0,column=2,rowspan=4,sticky='n',padx=(12,0))
+        preview.watch(name,*variables['exit_position'],*variables['exit_size'])
+        def save():
+            try:
+                result=dict(target_map=name.get().strip(),**{key:[v.get() for v in values] for key,values in variables.items()})
+                proposed=json.loads(json.dumps(self.worldmap_extra_exits))
+                if index is None: proposed.append(result)
+                else: proposed[index]=result
+                config={key:([v.get() for v in var] if isinstance(var,list) else var.get()) for key,var in self.worldmap_vars.items()}
+                config['city']=next(key for key,value in worldmap_destination.CITIES.items() if value==config['city'])
+                config['exits']=proposed
+                worldmap_destination.validate(config)
+                self.worldmap_extra_exits=proposed
+                self._refresh_worldmap_exit_list()
+                self.worldmap_exit_tree.selection_set(str(index if index is not None else len(proposed)-1))
+                dialog.destroy()
+            except (ValueError,tk.TclError) as exc:
+                messagebox.showerror('Sortie vers la carte',str(exc),parent=dialog)
+        ttk.Button(body,text="Enregistrer la sortie",style="Accent.TButton",command=save).grid(row=3,column=0,columnspan=2,sticky='ew',pady=(12,0))
+
+    def _schedule_worldmap_preview(self, *_):
+        if self._worldmap_preview_job is not None:
+            self.after_cancel(self._worldmap_preview_job)
+        self._worldmap_preview_job=self.after(180,self._redraw_worldmap_preview)
+
+    def _redraw_worldmap_preview(self):
+        self._worldmap_preview_job=None
+        try:
+            city=next(k for k,v in worldmap_destination.CITIES.items() if v==self.worldmap_vars['city'].get())
+            source=self.var_base_rom.get().strip()
+            path=(ROOT/source) if source else ROM_ORIG
+            stamp=path.stat()
+            key=(str(path.resolve()),stamp.st_mtime_ns,stamp.st_size,city)
+            if key not in self._worldmap_preview_cache:
+                rom=ndspy.rom.NintendoDSRom.fromFile(str(path))
+                assets=worldmap_destination.preview_assets(rom,city)
+                # Une seule version de ROM en cache, sans conserver la ROM en mémoire.
+                self._worldmap_preview_cache={k:v for k,v in self._worldmap_preview_cache.items() if k[:3]==key[:3]}
+                self._worldmap_preview_cache[key]=assets
+            background,font=self._worldmap_preview_cache[key]
+            image=background.copy()
+            from worldmap_label import label_canvas
+            style={key:self.worldmap_vars[key].get() for key in ('label_scale','letter_spacing','line_gap','compact')}
+            label=label_canvas(font,self.worldmap_vars['label'].get(),**worldmap_destination.label_style(style))
+            self._worldmap_label_size=label.size
+            x,y=[v.get() for v in self.worldmap_vars['point']]
+            if not (0<=x<=256-label.width and 0<=y<=192-label.height and x%8==0 and y%8==0):
+                raise ValueError("Le libellé dépasse la carte, ou la position n'est pas sur la grille de 8 pixels. Clique sur la carte pour le replacer.")
+            image.alpha_composite(label,(int(x),int(y)))
+            self.worldmap_canvas.clear(image)
+            self.worldmap_canvas.create_rectangle(x,y,x+label.width,y+label.height,outline="#315efb",width=2,dash=(4,3))
+            self.worldmap_preview_status.configure(text=f"{worldmap_destination.CITIES[city]} · X={int(x)}, Y={int(y)} · Clique pour placer le libellé. Le cadre bleu est un repère du Studio.")
+        except Exception as exc:
+            self.worldmap_canvas.clear(None)
+            self.worldmap_preview_status.configure(text=f"Aperçu indisponible : {exc}")
+
+    def _place_worldmap_point(self,event):
+        x,y=self.worldmap_canvas.img_xy(event)
+        width,height=getattr(self,'_worldmap_label_size',(64,24))
+        self.worldmap_vars['point'][0].set(min(256-width,max(0,round((x-width/2)/8)*8)))
+        self.worldmap_vars['point'][1].set(min(192-height,max(0,round((y-height/2)/8)*8)))
+
+    def _on_queue_add_worldmap(self):
+        try:
+            item={key:([v.get() for v in var] if isinstance(var,list) else var.get())
+                  for key,var in self.worldmap_vars.items()}
+            item['city']=next(k for k,v in worldmap_destination.CITIES.items() if v==item['city'])
+            item['label']=item['label'].strip()
+            item['target_map']=item['target_map'].strip()
+            item['exits']=json.loads(json.dumps(self.worldmap_extra_exits))
+            worldmap_destination.validate(item)
+            item.update(kind="worldmap",title=item['label'].replace("\n", " / "),target_desc=f"{worldmap_destination.CITIES[item['city']]} → {item['target_map']}")
+            existing=next((i for i,x in enumerate(self.pending_queue) if x.get('kind')=='worldmap' and x.get('city',1)==item['city']),None)
+            editing=self.editing_queue_index
+            if editing is not None and self.pending_queue[editing]['kind']=='worldmap':
+                if existing is not None and existing!=editing:
+                    raise ValueError("Une destination existe déjà pour cette ville dans le projet.")
+                self.pending_queue[editing]=item
+            elif existing is not None:
+                self.pending_queue[existing]=item
+            else:
+                self.pending_queue.append(item)
+            self._set_editing_mode(None)
+            self._refresh_queue_ui()
+            self.log(f"🌍 Destination enregistrée : {item['target_desc']}")
+        except (ValueError, StopIteration, tk.TclError) as exc:
+            messagebox.showerror("Destination de la carte",str(exc))
 
     def _on_queue_add_npc(self):
         try:
@@ -2599,17 +3833,63 @@ class ModStudioApp(ctk.CTk):
         item = self.pending_queue[idx]
         self._set_editing_mode(idx)
 
-        if item["kind"] == "player":
+        if item["kind"] == "worldmap":
+            self.notebook.select(self.tab_map_outer)
+            self.map_tabs.select(self.map_pages['worldmap'])
+            self.worldmap_extra_exits=json.loads(json.dumps(worldmap_destination.configured_exits(item)))
+            self._refresh_worldmap_exit_list()
+            for key,var in self.worldmap_vars.items():
+                value=item.get(key,worldmap_destination.DEFAULT.get(key))
+                if key=="city": value=worldmap_destination.CITIES[value]
+                if isinstance(var,list):
+                    for v,n in zip(var,value): v.set(n)
+                else: var.set(value)
+        elif item["kind"] == "player":
             self.notebook.select(self.tab_player_outer)
+            self.player_tabs.select(self.player_pages['profile'])
+            self.var_gender.set(next((label for label,value in player_profile.GENDERS.items() if value==item.get('gender')),'Comme le modèle'))
+            self.var_grade.set(next((label for label,value in player_profile.GRADES.items() if value==item.get('age')),'Comme le modèle'))
+            self.var_school.set(next((label for label,value in self.db.school_choices if value==item.get('school')),('Aucune école' if item.get('school') is not None else 'Comme le modèle de recrutement')))
             self.var_full_name.set(item["full_name"])
+            self.var_custom_head_blend.set(item.get('custom_head_blend',''))
+            self.var_custom_portrait.set(item.get('custom_portrait',''))
+            self.var_custom_icon.set(item.get('custom_icon',''))
+            self.custom_portrait_png=item.get('custom_portrait_png')
+            self.custom_icon_png=item.get('custom_icon_png')
+            self.custom_portrait_source=item.get('custom_portrait_source','')
+            self.custom_icon_source=item.get('custom_icon_source','')
+            self._refresh_prepared_note()
+            self._refresh_custom_2d_previews()
+            self.var_custom_sprite.set(item.get('custom_sprite',''))
+            self.sprite_head_shape=item.get('sprite_head_shape')
+            self.sprite_palette_source=item.get('sprite_palette_source')
+            self.sprite_palette_colors=item.get('sprite_palette_colors')
+            self._refresh_sprite_head_choice()
             self.var_short_name.set(item["short_name"])
             self.txt_desc.delete("1.0", "end")
             self.txt_desc.insert("1.0", item["desc"])
             self.var_element.set(item["elem_str"])
             self.var_position.set(item["pos_str"])
+            generator=item.get('stat_generator',{})
+            self.var_gen_role.set(generator.get('role',next((name for name in ['GK - Gardien','DF - Défenseur','MF - Milieu','FW - Attaquant'] if name[:2]==item['pos_str'][:2]),'MF - Milieu')))
+            self.var_gen_level.set(generator.get('level','Bon'))
+            for name,var in self.gen_assets.items():var.set(name in generator.get('assets',[]))
+            self.gen_status.set('Choix restaurés. Les statistiques enregistrées sont conservées.')
             ch = next((c for c in self.db.characters if c.index == item["app_idx"]), self.selected_app_char)
             self._set_appearance_char(ch)
+            saved_shape=item.get('body_shape')
+            if saved_shape is not None:saved_shape=tuple(saved_shape)
+            self.var_body_shape.set(next((label for label,value in player_profile.BODY_SHAPES.items()
+                                          if value==saved_shape),'Comme le modèle'))
+            self._refresh_player_body_preview()
             self.var_location.set(item["loc_str"])
+            self.var_recruit_wins.set(str(item.get('challenge_count',1)))
+            self.var_recruit_level.set(str(item['challenge_level']) if item.get('challenge_level') is not None else 'Comme le modèle')
+            saved_rules=recruitment_challenges.rules_for_item(item)
+            for idx,var in enumerate(self.var_recruit_rules):
+                var.set(recruitment_challenges.choice_from_rule(saved_rules[idx])
+                        if idx<len(saved_rules) else 'Comme le modèle')
+            self.var_recruit_direction.set(item.get('recruit_direction',180.0))
             for i, v in enumerate(item["pe"]):
                 self.stat_vars["PE"][i].set(v)
             for i, v in enumerate(item["pt"]):
@@ -2635,6 +3915,7 @@ class ModStudioApp(ctk.CTk):
 
         elif item["kind"] == "map":
             self.notebook.select(self.tab_map_outer)
+            self.map_tabs.select(self.map_pages['visual'])
             self.var_custom_map_slot.set(self._slot_label(item["dest_map"], item["map_title"]))
             self.var_map_title.set(item["map_title"])
             self.var_use_blend.set(item["use_blend"])
@@ -2650,6 +3931,7 @@ class ModStudioApp(ctk.CTk):
                 self.var_entry_connection.set(item["conn_label"])
             self.var_entry_map.set(item.get("entry_map", "mr10b05"))
             self.var_entry_door.set(item.get("entry_door", 8))
+            self.var_direct_link.set(item.get("direct_link",True))
             r = item.get("return_xyz", [15.0, 0.0, -29.5])
             self.var_ret_x.set(r[0])
             self.var_ret_y.set(r[1])
@@ -2668,9 +3950,14 @@ class ModStudioApp(ctk.CTk):
             self.var_minimap_mode.set(item.get("minimap_mode", minimap_ds.DEFAULT_MODE))
             self.extra_doors = [dict(d) for d in item.get("extra_doors", [])]
             self._refresh_extra_tree()
+            rows=self.unified_door_tree.get_children()
+            if rows:
+                self.unified_door_tree.selection_set(rows[0])
+                self._select_unified_door()
 
         elif item["kind"] == "npc":
             self.notebook.select(self.tab_npc_outer)
+            self.npc_tabs.select(self.npc_pages['appearance'])
             ch = next((c for c in self.db.characters if c.pid == item.get("head_pid", item["char_id"])),
                       self.selected_npc_char)
             row = item.get("outfit_row")
@@ -2707,7 +3994,7 @@ class ModStudioApp(ctk.CTk):
             dependents = [
                 (i, x) for i, x in enumerate(self.pending_queue)
                 if i != idx and (
-                    (x["kind"] == "npc" and x["target_map"] == mname)
+                    (x["kind"] in ("npc", "worldmap") and x["target_map"] == mname)
                     or (x["kind"] == "player" and x.get("use_custom_map") and x.get("custom_map") == mname)
                 )
             ]
@@ -2762,11 +4049,50 @@ class ModStudioApp(ctk.CTk):
                 "base_rom": self.var_base_rom.get().strip(),
                 "save_file": self.var_player_save_out.get().strip(),
                 "ui_mode": self.var_ui_mode.get(),
+                "roster_112": self.var_roster_112.get(),
             },
             "items": self.pending_queue,
         }
         Path(p).write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
         self.log(f"💾 Projet complet sauvegardé dans : {p}")
+
+    def _on_player_package_export(self):
+        idx = self._selected_queue_index()
+        if idx is None or self.pending_queue[idx].get("kind") != "player":
+            messagebox.showinfo("Exporter un joueur", "Sélectionne un joueur dans le projet.")
+            return
+        item = self.pending_queue[idx]
+        name = re.sub(r"[^a-zA-Z0-9_-]+", "_", item.get("full_name", "joueur")).strip("_") or "joueur"
+        path = filedialog.asksaveasfilename(
+            initialdir=str(ROOT / "rom/projets"), initialfile=f"{name}.ie2perso",
+            defaultextension=".ie2perso", filetypes=[("Personnage IE2", "*.ie2perso")],
+        )
+        if not path:
+            return
+        try:
+            player_package.export_player(item, Path(path), ROOT)
+            self.log(f"📦 Joueur exporté avec ses fichiers : {path}")
+        except (OSError, ValueError) as exc:
+            messagebox.showerror("Export du joueur", str(exc))
+
+    def _on_player_package_import(self):
+        path = filedialog.askopenfilename(
+            initialdir=str(ROOT / "rom/projets"), filetypes=[("Personnage IE2", "*.ie2perso")],
+        )
+        if not path:
+            return
+        try:
+            item = player_package.import_player(Path(path), ROOT)
+            self.pending_queue.append(item)
+            errors = self._validate_project()
+            if errors:
+                self.pending_queue.pop()
+                raise ValueError("Le personnage ne peut pas être ajouté à ce projet :\n" + "\n".join(errors[:8]))
+            self._set_editing_mode(None)
+            self._refresh_queue_ui()
+            self.log(f"📥 Joueur importé : {item.get('title', item.get('full_name', 'Joueur'))}")
+        except (OSError, ValueError, zipfile.BadZipFile, KeyError) as exc:
+            messagebox.showerror("Import du joueur", str(exc))
 
     def _on_queue_load_json(self):
         p = filedialog.askopenfilename(
@@ -2802,6 +4128,7 @@ class ModStudioApp(ctk.CTk):
                 if settings.get("output_rom"):
                     self.var_target_rom.set(settings["output_rom"])
                 self.var_base_rom.set(settings.get("base_rom", ""))
+                self.var_roster_112.set(bool(settings.get('roster_112',False)))
                 if settings.get("save_file"):
                     self.var_player_save_out.set(settings["save_file"])
                 if settings.get("ui_mode") in ("simple", "advanced"):
@@ -2813,6 +4140,9 @@ class ModStudioApp(ctk.CTk):
                 have_areas = {x.get("dest_a") for x in self.pending_queue if x["kind"] == "map"}
                 added, skipped = 0, []
                 for it in chosen:
+                    if it.get("kind") == "worldmap" and any(x.get("kind")=="worldmap" and x.get("city",1)==it.get("city",1) for x in self.pending_queue):
+                        skipped.append(it.get("title", "Destination"))
+                        continue
                     if it.get("kind") == "map" and (it.get("dest_map") in have_maps or it.get("dest_a") in have_areas):
                         skipped.append(it.get("title", it.get("dest_map", "?")))
                         continue
@@ -2838,7 +4168,7 @@ class ModStudioApp(ctk.CTk):
         errors: list[str] = []
         map_names: set[str] = set()
         npc_counts: dict[str, int] = {}
-        valid_kinds = {"map", "player", "npc", "npc_remove"}
+        valid_kinds = {"map", "player", "npc", "npc_remove", "worldmap"}
         for index, item in enumerate(self.pending_queue, 1):
             if not isinstance(item, dict) or item.get("kind") not in valid_kinds:
                 errors.append(f"Élément {index} : type absent ou inconnu.")
@@ -2847,6 +4177,9 @@ class ModStudioApp(ctk.CTk):
                 errors.append(f"Élément {index} : titre absent.")
             if item["kind"] == "map":
                 name = item.get("dest_map", "")
+                entry=item.get('entry_map','mr10b05')
+                if item.get('direct_link',True) and (entry==name or not re.fullmatch(r'mr\d\d[a-z]\d\d',entry)):
+                    errors.append(f"Map {name} : la liaison directe doit mener à une autre map valide.")
                 if name in map_names:
                     errors.append(f"Map {name} présente plusieurs fois.")
                 map_names.add(name)
@@ -2857,9 +4190,11 @@ class ModStudioApp(ctk.CTk):
                 if not expected.exists():
                     errors.append(f"Map {name} : fichier introuvable — {expected}")
                 for k, xd in enumerate(item.get("extra_doors", []), 1):
+                    if xd.get('dest')==name:
+                        errors.append(f"Map {name} : la porte supplémentaire {k} doit mener à une autre map.")
                     if not re.fullmatch(r"mr\d\d[a-z]\d\d", str(xd.get("dest", ""))):
                         errors.append(f"Map {name} : porte supplémentaire {k} : destination invalide.")
-                    if (xd.get("dest") == item.get("entry_map") and xd.get("back_door") is not None
+                    if (item.get("direct_link",True) and xd.get("dest") == item.get("entry_map") and xd.get("back_door") is not None
                             and xd.get("back_door") == item.get("entry_door")):
                         errors.append(f"Map {name} : porte supplémentaire {k} redirige la même porte que la connexion principale.")
                 if len(item.get("extra_doors", [])) > 6:
@@ -2869,23 +4204,111 @@ class ModStudioApp(ctk.CTk):
                     mini = ROOT / mini
                 if not mini.is_file():
                     errors.append(f"Map {name} : minimap introuvable — {mini}")
+            elif item["kind"] == "worldmap":
+                try:
+                    worldmap_destination.validate(item)
+                except (ValueError, TypeError, KeyError) as exc:
+                    errors.append(f"Destination {index} : {exc}")
             elif item["kind"] == "npc":
                 target_map = item.get("target_map")
                 if not target_map:
                     errors.append(f"PNJ {item.get('title', index)} : map cible absente.")
                 else:
                     npc_counts[target_map] = npc_counts.get(target_map, 0) + 1
-            elif item["kind"] == "player" and item.get("use_custom_map") and not item.get("custom_map"):
-                errors.append(f"Joueur {item.get('title', index)} : map de recrutement absente.")
+            elif item["kind"] == "player":
+                location=self.db.location_details.get(item.get('scene_id'),{})
+                try:
+                    challenge_count=int(item.get('challenge_count',1))
+                    recruitment_challenges.scene_for(challenge_count,item.get('scene_id'))
+                except (TypeError,ValueError):
+                    errors.append(f"Joueur {item.get('title', index)} : choisis 1, 2 ou 3 défis à gagner.")
+                    challenge_count=1
+                try:
+                    level=item.get('challenge_level')
+                    if level is not None and not 1<=int(level)<=99:
+                        raise ValueError()
+                except (TypeError,ValueError):
+                    errors.append(f"Joueur {item.get('title', index)} : niveau adverse de 1 à 99 requis.")
+                try:
+                    recruitment_challenges.rules_for_item(item)
+                except (TypeError,ValueError):
+                    errors.append(f"Joueur {item.get('title', index)} : objectifs de défi invalides.")
+                try:
+                    direction=float(item.get('recruit_direction',180.0))
+                    if not math.isfinite(direction) or not 0<=direction<360:raise ValueError()
+                except (TypeError,ValueError):
+                    errors.append(f"Joueur {item.get('title', index)} : orientation de 0° à 359° requise.")
+                if challenge_count>1 and not item.get('use_custom_map') and (not location.get('map') or not location.get('position')):
+                    errors.append(f"Joueur {item.get('title', index)} : placement introuvable pour les défis multiples.")
+                if not location.get('script_team') or not (item.get('challenge_team_template') or location.get('challenge_team_template')) or not (item.get('search_model_id') or location.get('search_model_id')):
+                    errors.append(f"Joueur {item.get('title', index)} : ce modèle de rencontre ne possède pas de défi compatible.")
+                if item.get("use_custom_map") and not item.get("custom_map"):
+                    errors.append(f"Joueur {item.get('title', index)} : map de recrutement absente.")
+                if item.get('custom_head_blend'):
+                    head_path=Path(item['custom_head_blend'])
+                    if not head_path.is_absolute():head_path=ROOT/head_path
+                    if not head_path.is_file():errors.append(f"Joueur {item.get('title', index)} : fichier Blender de tête introuvable — {head_path}")
+                if item.get('sprite_head_shape') is not None and item.get('custom_sprite'):
+                    errors.append(f"Joueur {item.get('title', index)} : choisis la coiffure/palette ou l’atlas dessiné, pas les deux.")
+                for field,dimensions in (('custom_portrait',(64,64)),('custom_icon',(32,32)),('custom_sprite',None)):
+                    if item.get(field):
+                        image_path=Path(item[field])
+                        if not image_path.is_absolute():image_path=ROOT/image_path
+                        if not image_path.is_file():
+                            errors.append(f"Joueur {item.get('title', index)} : image introuvable — {image_path}")
+                        else:
+                            try:
+                                with Image.open(image_path) as source:
+                                    if source.format!='PNG' or (dimensions and source.size!=dimensions):
+                                        expected=f' {dimensions[0]}×{dimensions[1]}' if dimensions else ''
+                                        errors.append(f"Joueur {item.get('title', index)} : {field} doit être un PNG{expected}.")
+                            except OSError as exc:errors.append(f"Joueur {item.get('title', index)} : image illisible — {exc}")
+                for field,dimensions in (('custom_portrait_png',(64,64)),('custom_icon_png',(32,32))):
+                    if item.get(field) and not item.get(field.removesuffix('_png')):
+                        try:
+                            raw=base64.b64decode(item[field],validate=True)
+                            if len(raw)>100_000:raise ValueError('image préparée trop volumineuse')
+                            with Image.open(io.BytesIO(raw)) as source:
+                                if source.format!='PNG' or source.size!=dimensions:
+                                    raise ValueError(f'PNG {dimensions[0]}×{dimensions[1]} attendu')
+                        except (OSError,ValueError,binascii.Error) as exc:
+                            errors.append(f"Joueur {item.get('title', index)} : {field} invalide — {exc}")
+                try:
+                    player_profile.validate_values(item.get('gender'),item.get('age'),item.get('school'))
+                except ValueError as exc:
+                    errors.append(f"Joueur {item.get('title', index)} : {exc}")
+        destinations={x.get('target_map') for x in self.pending_queue if x.get('kind')=='worldmap'}
+        for destination in self.pending_queue:
+            if destination.get('kind')=='worldmap':
+                destinations.update(x.get('target_map') for x in worldmap_destination.configured_exits(destination))
+        linked_maps=set()
+        for mapping in self.pending_queue:
+            if mapping.get('kind')!='map':
+                continue
+            name=mapping.get('dest_map')
+            if mapping.get('direct_link',True):
+                linked_maps.update([name,mapping.get('entry_map')])
+            for door in mapping.get('extra_doors',[]):
+                linked_maps.update([name,door.get('dest')])
+        for mapping in self.pending_queue:
+            if mapping.get('kind')=='map' and mapping.get('dest_map') not in linked_maps|destinations:
+                errors.append(f"Map {mapping.get('dest_map')} : ajoute au moins une liaison avec une autre map ou une destination sur la carte de ville.")
+        city_ids = [x.get("city",1) for x in self.pending_queue if isinstance(x,dict) and x.get("kind")=="worldmap"]
+        if len(city_ids)!=len(set(city_ids)):
+            errors.append("Une seule destination supplémentaire par ville est disponible pour le moment.")
         if not self.var_target_rom.get().strip().lower().endswith(".nds"):
             errors.append("La ROM de sortie doit avoir l'extension .nds.")
-        base = self.var_base_rom.get().strip()
+        base = self.var_base_rom.get().strip() or str(ROM_ORIG)
         if base:
             if not (ROOT / base).is_file():
                 errors.append(f"ROM de départ introuvable : {base}")
-            if any(x.get("kind") == "player" for x in self.pending_queue if isinstance(x, dict)):
-                errors.append("Les joueurs ne se construisent qu'à partir de la base du projet : "
-                              "vide « ROM de départ » ou retire les joueurs du projet.")
+            if (ROOT/base).resolve()==(ROOT/self.var_target_rom.get().strip()).resolve():
+                errors.append("Choisis une ROM de sortie différente de la ROM de départ pour conserver ta source.")
+        if any(x.get('kind')=='player' for x in self.pending_queue if isinstance(x,dict)):
+            source_save=ROOT/add_character.SAVE_SRC
+            selected_save=ROOT/self.var_player_save_out.get().strip()
+            if not source_save.is_file() and not selected_save.is_file():
+                errors.append("Sauvegarde source introuvable : sélectionne une sauvegarde existante dans les fichiers du projet.")
         for target_map, count in sorted(npc_counts.items()):
             if count > add_map_npc.MAX_NPCS:
                 errors.append(
@@ -2911,11 +4334,11 @@ class ModStudioApp(ctk.CTk):
         if self.compiling:
             messagebox.showinfo("Compilation", "Une compilation est déjà en cours.")
             return
-        if not self.pending_queue:
+        if not self.pending_queue and not self.var_roster_112.get():
             messagebox.showinfo(
                 "File d'attente vide",
                 "Votre file d'attente est vide !\n"
-                "Ajoutez d'abord des Joueurs, des Maps 3D ou des PNJ avec les boutons « ➕ Ajouter à la File d'attente ».",
+                "Ajoutez un élément au projet ou activez la capacité de 112 joueurs.",
             )
             return
 
@@ -2930,14 +4353,16 @@ class ModStudioApp(ctk.CTk):
 
         rom_out = ROOT / self.var_target_rom.get().strip()
         save_out = ROOT / self.var_player_save_out.get().strip()
+        roster_112_selected=self.var_roster_112.get()
         items_snapshot = json.loads(json.dumps(self.pending_queue))
         self.compiling = True
         self.btn_compile_all.configure(state="disabled", text="⏳ COMPILATION EN COURS...")
         n_players = sum(1 for x in items_snapshot if x["kind"] == "player")
-        total_steps = n_players + 1                                # +1 : remplacement final de la ROM
+        total_steps = sum(x["kind"] == "worldmap" for x in items_snapshot) + n_players + 1                                # +1 : remplacement final de la ROM
         total_steps += sum(1 for x in items_snapshot if x["kind"] == "npc")
         total_steps += sum(1 for x in items_snapshot if x["kind"] == "player"
-                           and x.get("use_custom_map") and x.get("custom_map"))
+                           and ((x.get("use_custom_map") and x.get("custom_map"))
+                                or int(x.get('challenge_count',1))>1))
         if not any(x["kind"] == "map" for x in items_snapshot):
             total_steps += 1
         for x in items_snapshot:
@@ -2947,7 +4372,50 @@ class ModStudioApp(ctk.CTk):
         self._progress_start(total_steps)
 
         def worker():
+            build_data=EXTRACTED
+            build_workspace=None
+            previous_character_data=add_character.EXTRACTED
+            previous_character_rom=add_character.ROM_ORIG
+            self._compile_env={}
+            original_player_files={}
+            previous_save=None
+            save_published=False
+            succeeded=False
+            original_save_src=add_character.SAVE_SRC
+            previous_challenge_mode=add_character.USE_NATIVE_CHALLENGE_TEAM
+            previous_challenge_template=add_character.CHALLENGE_TEAM_TEMPLATE_OVERRIDE
+            previous_challenge_level=add_character.CHALLENGE_AVERAGE_LEVEL
+            previous_challenge_rule=add_character.CHALLENGE_RULE_ID
+            previous_challenge_rules=add_character.CHALLENGE_RULE_IDS
+            previous_search_template=add_character.SEARCH_TEMPLATE_ID
+            previous_search_name=add_character.NEW_SEARCH_NAME
+            staged_save=ROOT/'rom/build/_tmp_studio_players.sav'
             try:
+                base_rom = self.var_base_rom.get().strip() or str(ROM_ORIG)
+                if base_rom:
+                    (ROOT/'rom/build').mkdir(parents=True,exist_ok=True)
+                    import tempfile
+                    from extract_rom import extract_files
+                    build_workspace=tempfile.TemporaryDirectory(dir=ROOT/'rom/build',prefix='_tmp_studio_base_')
+                    workspace=Path(build_workspace.name)
+                    snapshot=workspace/'source.nds'
+                    shutil.copyfile(ROOT/base_rom,snapshot)
+                    selected=ndspy.rom.NintendoDSRom.fromFile(str(snapshot))
+                    for rel in ('data_iz/logic/fr/unitbase.dat','data_iz/logic/fr/usearch.dat','data_iz/logic/mapidx.dat'):
+                        try:selected.getFileByName(rel)
+                        except ValueError:raise ValueError("Cette ROM ne contient pas les données Inazuma Eleven 2 attendues.")
+                    build_data=workspace/'extracted/data'
+                    extract_files(selected.filenames,selected.files,build_data)
+                    self._compile_env={'IE2_BUILD_DATA':str(build_data),'IE2_BUILD_SOURCE':str(snapshot)}
+                    self.log(f"📀 [Base] Données copiées depuis {base_rom} dans un espace de compilation isolé.")
+                if any(x['kind']=='player' for x in items_snapshot):
+                    previous_save=save_out.read_bytes() if save_out.is_file() else None
+                    original_player_files={rel:(build_data/rel).read_bytes() if (build_data/rel).exists() else None for rel in add_character.FILES}
+                    source=save_out if save_out.is_file() else ROOT/original_save_src
+                    if not source.is_file():raise ValueError(f"Sauvegarde source introuvable : {source}")
+                    staged_save.parent.mkdir(parents=True,exist_ok=True)
+                    shutil.copyfile(source,staged_save)
+                    add_character.SAVE_SRC=staged_save
                 self._set_status("🚀 Compilation globale de la file d'attente en cours...")
                 maps_q = [x for x in items_snapshot if x["kind"] == "map"]
                 players_q = [x for x in items_snapshot if x["kind"] == "player"]
@@ -2965,16 +4433,17 @@ class ModStudioApp(ctk.CTk):
                 # 1. Injecter tous les joueurs dans rom/extracted
                 created_players: list[tuple[int, dict[str, Any]]] = []
                 for p_item in players_q:
-                    new_index, new_id, usearch_slot = find_next_free_character_slot()
+                    new_index, new_id, usearch_slot = find_next_free_character_slot(build_data)
                     self.log(f"⚽ [Joueur] Injection de '{p_item['full_name']}' (Slot={new_index}, ID={new_id})...")
-                    add_character.EXTRACTED = EXTRACTED
+                    add_character.EXTRACTED = build_data
                     add_character.ROM_ORIG = ROM_ORIG
                     add_character.NEW_FULL_NAME = p_item["full_name"]
                     add_character.NEW_SHORT_NAME = p_item["short_name"]
                     add_character.NEW_DESCRIPTION = p_item["desc"]
                     add_character.ELEMENT = p_item["elem"]
                     add_character.APPEARANCE_TEMPLATE_INDEX = p_item["app_idx"]
-                    add_character.SCENE_TEMPLATE_ID = p_item["scene_id"]
+                    challenge_count=int(p_item.get('challenge_count',1))
+                    add_character.SCENE_TEMPLATE_ID = recruitment_challenges.scene_for(challenge_count,p_item["scene_id"])
                     add_character.NEW_INDEX = new_index
                     add_character.NEW_ID = new_id
                     add_character.USEARCH_SLOT = usearch_slot
@@ -2983,29 +4452,58 @@ class ModStudioApp(ctk.CTk):
                     add_character.NEW_STATS = {k: tuple(v) for k, v in p_item["stats"].items()}
                     add_character.NEW_MOVES = [(m[0], m[1]) for m in p_item["moves"]]
                     add_character.NEW_TEXTS = {int(k): v for k, v in p_item["texts"].items()}
-                    add_character.SAVE_OUT = save_out
+                    fallback=self.db.location_details.get(p_item['scene_id'],{}).get('challenge_team_template')
+                    script_team=self.db.location_details.get(p_item['scene_id'],{}).get('script_team')
+                    add_character.USE_NATIVE_CHALLENGE_TEAM = challenge_count>1 or bool(p_item.get('native_challenge_team',False)) or (script_team not in add_character.CHALLENGE_TEAM_KEYS)
+                    add_character.CHALLENGE_TEAM_TEMPLATE_OVERRIDE=p_item.get('challenge_team_template') or fallback
+                    add_character.CHALLENGE_AVERAGE_LEVEL=p_item.get('challenge_level')
+                    add_character.CHALLENGE_RULE_ID=p_item.get('challenge_rule')
+                    add_character.CHALLENGE_RULE_IDS=recruitment_challenges.rules_for_item(p_item)
+                    add_character.SEARCH_TEMPLATE_ID=p_item.get('search_model_id') or self.db.location_details.get(p_item['scene_id'],{}).get('search_model_id')
+                    add_character.NEW_SEARCH_NAME=p_item.get('search_name')
+                    if fallback and fallback!=script_team:
+                        self.log(f"⚽ [Recrutement] Rencontre {p_item['scene_id']} conservée ; conditions de recherche du modèle {add_character.SEARCH_TEMPLATE_ID}, équipe {add_character.CHALLENGE_TEAM_TEMPLATE_OVERRIDE}.")
+                    add_character.SAVE_OUT = staged_save
                     add_character.apply()
+                    team_key=add_character.challenge_commands(add_character.SEARCH_KEY_BASE+new_id)[0][0]
+                    team_header=(build_data/'data_iz/logic/fr/team.pkh').read_bytes()
+                    team_body=(build_data/'data_iz/logic/fr/team.pkb').read_bytes()
+                    team_count=struct.unpack_from('<H',team_header,0x16)[0]
+                    team_keys=[struct.unpack_from('<I',team_header,0x30+4*i)[0] for i in range(team_count)]
+                    team_off=team_keys.index(team_key)*add_character.TEAM_RECORD
+                    actual_levels=tuple(team_body[team_off+0x36:team_off+0x3a])
+                    self.log(f"⚽ [Défi] Niveaux réellement écrits dans la ROM pour {p_item['full_name']} : "
+                             + ', '.join(map(str,actual_levels)) + f" (moyenne {sum(actual_levels)/4:g}).")
 
                     if p_item["pos_byte"] is not None:
-                        ub_path = EXTRACTED / "data_iz/logic/fr/unitbase.dat"
+                        ub_path = build_data / "data_iz/logic/fr/unitbase.dat"
                         ub_data = bytearray(ub_path.read_bytes())
                         ub_data[new_index * 96 + 0x55] = p_item["pos_byte"]
                         ub_path.write_bytes(ub_data)
 
+                    ub_path=build_data/'data_iz/logic/fr/unitbase.dat'
+                    school_path=build_data/'data_iz/logic/fr/uschool.dat'
+                    profile,schools=player_profile.apply_profile(ub_path.read_bytes(),school_path.read_bytes(),new_index,
+                        p_item.get('gender'),p_item.get('age'),p_item.get('school'),p_item.get('body_shape'))
+                    ub_path.write_bytes(profile)
+                    school_path.write_bytes(schools)
                     created_players.append((new_id, p_item))
                     self._progress_tick()
 
                 # Sans map, on reconstruit quand meme une ROM de travail propre.
                 # La ROM finale n'est remplacee qu'apres le succes de toutes les etapes.
-                base_rom = self.var_base_rom.get().strip()
-                if base_rom:
-                    shutil.copyfile(ROOT / base_rom, work_rom)
-                    self.log(f"📀 [Base] Départ de la ROM choisie : {base_rom}")
-                elif not maps_q:
+                if base_rom or not maps_q:
                     self._run_cmd([
                         sys.executable, str(ROOT / "tools/build_rom.py"),
-                        str(EXTRACTED.parent), str(work_rom),
+                        str(build_data.parent), str(work_rom),
                     ])
+                    # Older test ROMs can retain a redirect from Hokkaido to
+                    # mr99i03 even when that custom map is no longer in the project.
+                    work=ndspy.rom.NintendoDSRom.fromFile(str(work_rom))
+                    native=ndspy.rom.NintendoDSRom.fromFile(str(ROM_ORIG))
+                    if restore_stale_hokkaido_exit(work,native):
+                        work.saveToFile(str(work_rom))
+                        self.log('🚪 [Hokkaïdo] Ancienne sortie de test restaurée vers mr10b06.')
 
                 # 2. Construire et separer chacune des Maps 3D en attente
                 tmp_rom1 = ROOT / "rom/build/_tmp_q_scene1.nds"
@@ -3040,13 +4538,14 @@ class ModStudioApp(ctk.CTk):
                                 raise
                             self.log("⚠️ Blender s'est fermé avec une erreur, mais la scène a bien été extraite : on continue.")
 
-                    player_backups = {p: (EXTRACTED / p).read_bytes() for p in add_character.FILES if (EXTRACTED / p).exists()}
+                    player_backups = {p: (build_data / p).read_bytes() for p in add_character.FILES if (build_data / p).exists()}
 
                     self.log(f"🗺️ [Map 3D] Import de la scène {scene_dir.name} vers {dest_map} (A={dest_a})...")
                     cmd_scene = [
                         sys.executable,
                         str(ROOT / "tools/make_test_rom_scene.py"),
                         str(scene_dir),
+                        "--skip-build",
                         "--host",
                         "mr99i03",
                     ]
@@ -3055,8 +4554,8 @@ class ModStudioApp(ctk.CTk):
                     self._run_cmd(cmd_scene)
 
                     for p, data in player_backups.items():
-                        (EXTRACTED / p).write_bytes(data)
-                    self._run_cmd([sys.executable, str(ROOT / "tools/build_rom.py"), str(EXTRACTED.parent), str(tmp_rom1)])
+                        (build_data / p).write_bytes(data)
+                    self._run_cmd([sys.executable, str(ROOT / "tools/build_rom.py"), str(build_data.parent), str(tmp_rom1)])
 
                     self._run_cmd([
                         sys.executable,
@@ -3069,6 +4568,7 @@ class ModStudioApp(ctk.CTk):
                         "--scale-x", str(m_item["scale_x"]),
                         "--scale-z", str(m_item["scale_z"]),
                         "--remove-caravan-crew",
+                        "--no-preview",
                     ])
 
                     entry_map = m_item.get("entry_map", "mr10b05")
@@ -3107,6 +4607,8 @@ class ModStudioApp(ctk.CTk):
                         "--return-y", str(ret_xyz[1]),
                         "--return-z", str(ret_xyz[2]),
                     ]
+                    if not m_item.get("direct_link",True):
+                        separate_cmd.append("--no-direct-link")
                     if map_index or base_rom:
                         # Conserve toutes les maps deja transferees dans la ROM projet (ou la ROM de depart).
                         separate_cmd += ["--merge-base", str(work_rom)]
@@ -3140,24 +4642,84 @@ class ModStudioApp(ctk.CTk):
                     if f.exists():
                         f.unlink()
 
+                # Les destinations sont raccordées après l'import des maps.
+                for destination in (x for x in items_snapshot if x["kind"] == "worldmap"):
+                    config_path = ROOT / "rom/build/_tmp_worldmap_config.json"
+                    try:
+                        config_path.write_text(json.dumps(destination, ensure_ascii=False), encoding="utf-8")
+                        self.log(f"🌍 [Carte] {worldmap_destination.CITIES[destination['city']]} : {destination['label']} → {destination['target_map']}")
+                        self._run_cmd([sys.executable, str(ROOT / "tools/worldmap_destination.py"),
+                                       "--input", str(work_rom), "--output", str(work_rom),
+                                       "--config", str(config_path)])
+                    finally:
+                        config_path.unlink(missing_ok=True)
+
                 # 3. Deplacer les joueurs qui ont choisi une Map 3D personnalisee comme lieu de rencontre
                 for new_id, p_item in created_players:
-                    if p_item["use_custom_map"] and p_item.get("custom_map"):
-                        cmap = p_item["custom_map"]
-                        self.log(f"🌟 [Recrutement] Placement de '{p_item['full_name']}' (ID {new_id}) sur {cmap}...")
-                        self._run_cmd([
+                    if p_item.get('custom_head_blend'):
+                        blend=Path(p_item['custom_head_blend'])
+                        if not blend.is_absolute():blend=ROOT/blend
+                        self.log(f"🎨 [Tête 3D] Visage et cheveux personnalisés de {p_item['full_name']} (B et S)…")
+                        self._run_cmd([sys.executable,str(ROOT/'tools/character_model_import.py'),'--input',str(work_rom),'--output',str(work_rom),'--blend',str(blend),'--character',str(new_id)])
+                    if any(p_item.get(field) for field in ('custom_portrait','custom_icon','custom_portrait_png','custom_icon_png')):
+                        command=[sys.executable,str(ROOT/'tools/character_2d_import.py'),'--input',str(work_rom),'--output',str(work_rom),'--character',str(new_id)]
+                        for field,option in (('custom_portrait','--portrait'),('custom_icon','--icon')):
+                            if p_item.get(field):
+                                image_path=Path(p_item[field])
+                                if not image_path.is_absolute():image_path=ROOT/image_path
+                                command.extend((option,str(image_path)))
+                            elif p_item.get(field+'_png'):
+                                if build_workspace is None:raise ValueError('Espace temporaire de compilation absent.')
+                                image_path=Path(build_workspace.name)/f'prepared_{new_id}_{field}.png'
+                                image_path.write_bytes(base64.b64decode(p_item[field+'_png'],validate=True))
+                                command.extend((option,str(image_path)))
+                        self.log(f"🖼️ [2D] Portrait et/ou icône personnalisés de {p_item['full_name']}…")
+                        self._run_cmd(command)
+                    if p_item.get('custom_sprite'):
+                        atlas=Path(p_item['custom_sprite'])
+                        if not atlas.is_absolute():atlas=ROOT/atlas
+                        self.log(f"🚶 [Sprites 2D] Directions et animations personnalisées de {p_item['full_name']}…")
+                        command=[sys.executable,str(ROOT/'tools/character_sprite_import.py'),'--input',str(work_rom),'--output',str(work_rom),'--character',str(new_id),'--atlas',str(atlas)]
+                        if not (p_item.get('custom_icon') or p_item.get('custom_icon_png')):
+                            command.append('--sync-icon')
+                        self._run_cmd(command)
+                    elif p_item.get('sprite_head_shape') is not None:
+                        command=[sys.executable,str(ROOT/'tools/character_sprite_import.py'),'--input',str(work_rom),'--output',str(work_rom),'--character',str(new_id),'--shape',str(p_item['sprite_head_shape']),'--palette-source',str(p_item['sprite_palette_source'])]
+                        if p_item.get('sprite_palette_colors'):
+                            command.extend(('--colors',','.join(p_item['sprite_palette_colors'])))
+                        if not (p_item.get('custom_icon') or p_item.get('custom_icon_png')):
+                            command.append('--sync-icon')
+                        self.log(f"🎨 [Coiffure 2D] Forme et couleurs de {p_item['full_name']}…")
+                        self._run_cmd(command)
+                    self._run_cmd([sys.executable,str(ROOT/'tools/character_face_id.py'),
+                                   '--input',str(work_rom),'--output',str(work_rom),
+                                   '--character',str(new_id)])
+                    needs_relocation=((p_item["use_custom_map"] and p_item.get("custom_map"))
+                                      or int(p_item.get('challenge_count',1))>1)
+                    if needs_relocation or 'recruit_direction' in p_item:
+                        move_command=[
                             sys.executable,
                             str(ROOT / "tools/move_luca_recruitment.py"),
                             "--input", str(work_rom),
                             "--output", str(work_rom),
                             "--player-id", str(new_id),
-                            "--new-map", cmap,
-                            "--hint", p_item["rhint"],
-                            "--x", str(p_item["rx"]),
-                            "--y", "0.0",
-                            "--z", str(p_item["rz"]),
-                            "--direction", "180.0",
-                        ])
+                            "--direction", str(p_item.get('recruit_direction',180.0)),
+                        ]
+                        if not needs_relocation:
+                            self.log(f"🧭 [Recrutement] Orientation de '{p_item['full_name']}' : {p_item['recruit_direction']:g}°.")
+                            move_command.append('--direction-only')
+                        else:
+                            location=self.db.location_details.get(p_item['scene_id'],{})
+                            custom=p_item['use_custom_map'] and p_item.get('custom_map')
+                            cmap=p_item['custom_map'] if custom else location['map']
+                            x,y,z=(p_item['rx'],0.0,p_item['rz']) if custom else location['position']
+                            hint=p_item['rhint'] if custom else location['hint']
+                            self.log(f"🌟 [Recrutement] Placement de '{p_item['full_name']}' (ID {new_id}) sur {cmap}...")
+                            move_command.extend(("--new-map",cmap,"--hint",hint,
+                                                 "--x",str(x),"--y",str(y),"--z",str(z)))
+                            if not custom:
+                                move_command.extend(('--hint-source-scene',str(p_item['scene_id'])))
+                        self._run_cmd(move_command)
 
                 # 3b. Retirer les PNJ de la ROM que le projet supprime (avant les placements)
                 removals: dict[str, list[dict]] = {}
@@ -3257,12 +4819,29 @@ class ModStudioApp(ctk.CTk):
                 # Synchroniser eve/evet dans rom/extracted
                 if work_rom.exists():
                     rom = ndspy.rom.NintendoDSRom.fromFile(str(work_rom))
+                    if worldmap_destination.ensure_caravan_return(rom):
+                        rom.saveToFile(str(work_rom))
                     for rel_p in ("data_iz/script/fr/eve.pkh", "data_iz/script/fr/eve.pkb",
                                   "data_iz/script/fr/evet.pkh", "data_iz/script/fr/evet.pkb"):
-                        (EXTRACTED / rel_p).write_bytes(rom.getFileByName(rel_p))
+                        (build_data / rel_p).write_bytes(rom.getFileByName(rel_p))
+
+                if roster_112_selected:
+                    from build_roster_112 import apply_roster_112
+                    self.log('👥 [Équipe] Extension de la capacité à 112 joueurs…')
+                    roster_rom=ndspy.rom.NintendoDSRom.fromFile(str(work_rom))
+                    changed=apply_roster_112(roster_rom)
+                    if changed:
+                        roster_rom.saveToFile(str(work_rom))
+                    self.log('👥 [Équipe] Capacité 112 vérifiée'
+                             + (' (déjà présente dans la ROM de départ).' if not changed else '.'))
 
                 # Publication atomique : une erreur ne detruit jamais la derniere ROM valide.
+                if players_q:
+                    save_out.parent.mkdir(parents=True,exist_ok=True)
+                    os.replace(staged_save,save_out)
+                    save_published=True
                 os.replace(work_rom, rom_out)
+                succeeded=True
 
                 self.after(0, self._refresh_existing_npcs)
                 self._progress_tick()
@@ -3279,13 +4858,36 @@ class ModStudioApp(ctk.CTk):
                        f"(l'ancienne reste intacte).\n\n{e}\n\nDétails dans la console en bas de la fenêtre.")
                 self.after(0, lambda m=msg: messagebox.showerror("Compilation échouée", m))
             finally:
+                add_character.EXTRACTED=previous_character_data
+                add_character.ROM_ORIG=previous_character_rom
+                add_character.SAVE_SRC=original_save_src
+                add_character.SAVE_OUT=save_out
+                if not succeeded:
+                    if save_published:
+                        if previous_save is None:save_out.unlink(missing_ok=True)
+                        else:save_out.write_bytes(previous_save)
+                    for rel,contents in original_player_files.items():
+                        path=build_data/rel
+                        if contents is None:path.unlink(missing_ok=True)
+                        else:path.write_bytes(contents)
+                add_character.USE_NATIVE_CHALLENGE_TEAM=previous_challenge_mode
+                add_character.CHALLENGE_TEAM_TEMPLATE_OVERRIDE=previous_challenge_template
+                add_character.CHALLENGE_AVERAGE_LEVEL=previous_challenge_level
+                add_character.CHALLENGE_RULE_ID=previous_challenge_rule
+                add_character.CHALLENGE_RULE_IDS=previous_challenge_rules
+                add_character.SEARCH_TEMPLATE_ID=previous_search_template
+                add_character.NEW_SEARCH_NAME=previous_search_name
+                staged_save.unlink(missing_ok=True)
                 for temp in (
                     ROOT / "rom/build/_tmp_q_scene1.nds",
                     ROOT / "rom/build/_tmp_q_scene2.nds",
+                    ROOT / "rom/build/_tmp_q_scene2.png",
                     ROOT / "rom/build/_tmp_mod_studio_project.nds",
                     *(ROOT / "rom/build").glob("_tmp_minimap_*.png"),
                 ):
                     temp.unlink(missing_ok=True)
+                self._compile_env={}
+                if build_workspace is not None:build_workspace.cleanup()
                 self.compiling = False
                 self.after(0, self._refresh_queue_ui)
 
@@ -3303,6 +4905,9 @@ class ModStudioApp(ctk.CTk):
 
     def _on_db_ready(self):
         self._filter_moves()
+        if hasattr(self,'recruit_preview'):self.recruit_preview.schedule()
+        self.cb_profile_school.configure(values=[label for label,value in self.db.school_choices])
+        self.cb_recruit_region.configure(values=['Tous les lieux']+sorted({detail['region'] for detail in self.db.location_details.values()},key=str.casefold))
         loc_vals = [label for _, label in self.db.locations]
         self.cb_location["values"] = loc_vals
         if loc_vals:
@@ -3323,12 +4928,300 @@ class ModStudioApp(ctk.CTk):
     def _set_appearance_char(self, ch: CharacterInfo):
         self.selected_app_char = ch
         p_face = self.db.get_char_preview(ch, mode="face", size=56)
-        p_body = self.db.get_char_preview(ch, mode="body", size=56)
         self.lbl_app_portrait.configure(image=p_face)
         self.lbl_app_portrait.image = p_face
-        self.lbl_app_body.configure(image=p_body)
-        self.lbl_app_body.image = p_body
         self.lbl_app_name.configure(text=f"{ch.full_name} (ID {ch.pid} • Slot {ch.index} • {ch.elem_label})")
+        self._refresh_player_body_preview()
+
+    def _refresh_player_body_preview(self):
+        ch=self.selected_app_char
+        shape=player_profile.BODY_SHAPES.get(self.var_body_shape.get())
+        build,variant=shape if shape is not None else (ch.body_var,self._body_variant(ch))
+        wear=self.db.wear_rows[ch.outfit_row] if 0<=ch.outfit_row<len(self.db.wear_rows) else None
+        if wear is not None:
+            group=wear['model_group']
+            valid=[]
+            for label,candidate in player_profile.BODY_SHAPES.items():
+                if candidate is None:
+                    valid.append(label)
+                elif all(group*10000+candidate[0]*100+candidate[1] in self.db.body_model_keys[bank]
+                         for bank in ('pbb','psb')):
+                    valid.append(label)
+            self.cb_body_shape.configure(values=valid)
+            if self.var_body_shape.get() not in valid:
+                self.var_body_shape.set('Comme le modèle')
+                build,variant=ch.body_var,self._body_variant(ch)
+        preview=CharacterInfo(ch.index,ch.pid,ch.full_name,ch.short_name,ch.elem,ch.face_key,
+                              ch.spr_id,ch.pal_id,ch.body_id,build,ch.has_npc_dlg,ch.outfit_row)
+        sprite=self.db.get_body_sprite_image(preview)
+        if sprite is not None:
+            photo=ImageTk.PhotoImage(sprite.resize((56,56),Image.Resampling.NEAREST))
+        else:
+            photo=self.db.get_char_preview(ch,mode='body',size=56)
+        self.lbl_app_body.configure(image=photo)
+        self.lbl_app_body.image=photo
+        if self.db.is_full_sprite(ch):
+            note='Sprite 2D complet : son corps reste intégré à la tête. Le choix du gabarit agit sur le corps 3D.'
+        elif build==2:
+            note='Corps 2D : Tod utilise la variante standard du jeu ; le corps 3D utilise son petit gabarit.'
+        else:
+            note='Le corps 2D affiché utilise la silhouette choisie ; la tenue en jeu dépend de l’équipe.'
+        self.lbl_body_shape_note.configure(text=note)
+        if self._body_viewer is not None:self._update_body_shape_preview_3d()
+
+    def _body_variant(self,ch:CharacterInfo)->int:
+        # +0x4e n'est pas inclus dans CharacterInfo (body_id est la classe à +0x53).
+        return self.db.unitbase[ch.index*96+0x4e]
+
+    def _open_body_shape_preview(self):
+        if self._body_viewer is not None:
+            self._body_viewer[0].lift()
+            self._update_body_shape_preview_3d()
+            return
+        if not self.db.loaded:return
+        from asset_preview_widget import AssetPreview3D
+        top=tk.Toplevel(self)
+        top.title('Aperçu du gabarit 3D')
+        top.geometry('560x570')
+        top.minsize(460,450)
+        heading=ttk.Frame(top,padding=8)
+        heading.pack(fill='x')
+        ttk.Label(heading,text='Personnage 3D avec la tenue du modèle d’apparence').pack(anchor='w')
+        ttk.Label(heading,text='Avec un fichier Blender choisi, l’aperçu assemble sa tête et le corps du jeu.',
+                  wraplength=510).pack(anchor='w',pady=(2,5))
+        mode=tk.StringVar(value='Personnage entier')
+        for value in ('Personnage entier','Corps seul'):
+            ttk.Radiobutton(heading,text=value,variable=mode,value=value,
+                            command=self._update_body_shape_preview_3d).pack(side='left',padx=(0,12))
+        version=tk.StringVar(value='B')
+        for value in ('B','S'):
+            ttk.Radiobutton(heading,text=f'Vue {value}',variable=version,value=value,
+                            command=self._update_body_shape_preview_3d).pack(side='left',padx=(0,10))
+        viewer=AssetPreview3D(top)
+        viewer.pack(fill='both',expand=True,padx=8,pady=(0,8))
+        self._body_viewer=(top,viewer,version,mode)
+        def close():
+            self._body_viewer=None
+            viewer.destroy()
+            top.destroy()
+        top.protocol('WM_DELETE_WINDOW',close)
+        self._update_body_shape_preview_3d()
+
+    def _update_body_shape_preview_3d(self):
+        if self._body_viewer is None:return
+        _top,viewer,version,mode=self._body_viewer
+        ch=self.selected_app_char
+        if not 0<=ch.outfit_row<len(self.db.wear_rows):return
+        shape=player_profile.BODY_SHAPES.get(self.var_body_shape.get())
+        build,variant=shape if shape is not None else (ch.body_var,self._body_variant(ch))
+        key=self.db.wear_rows[ch.outfit_row]['model_group']*10000+build*100+variant
+        bank='pbb' if version.get()=='B' else 'psb'
+        if key not in self.db.body_model_keys[bank]:
+            viewer.clear()
+            viewer.caption.set('Ce gabarit n’existe pas pour cette tenue.')
+            return
+        if self._body_preview_catalog is None:
+            from character_assets import CharacterAssets
+            self._body_preview_catalog=CharacterAssets(ROM_ORIG)
+        if mode.get()=='Corps seul':
+            viewer.load(self._body_preview_catalog,bank,key)
+            return
+        blend_value=self.var_custom_head_blend.get().strip()
+        if blend_value:
+            blend=Path(blend_value)
+            if not blend.is_absolute():blend=ROOT/blend
+            if not blend.is_file():
+                viewer.clear()
+                viewer.caption.set('Fichier Blender introuvable : vérifie le chemin de la tête personnalisée.')
+                return
+            viewer.load_custom_assembly(self._body_preview_catalog,bank,key,blend)
+            return
+        face=struct.unpack_from('<H',self.db.unitbase,ch.index*96+0x44)[0]*100
+        face_bank='pbf' if version.get()=='B' else 'psf'
+        hair_bank='pbh' if version.get()=='B' else 'psh'
+        selection={'visage':(face_bank,face),'coiffure':(hair_bank,face),'gabarit':(bank,key)}
+        if any(piece not in self._body_preview_catalog.entries('data_iz/model/char/'+part)
+               for part,piece in selection.values()):
+            viewer.clear()
+            viewer.caption.set('Le visage ou la coiffure native manque pour ce modèle. Choisis « Corps seul ».')
+            return
+        viewer.load_assembly(self._body_preview_catalog,selection)
+
+    def _open_head_palette_editor(self):
+        if not self.db.loaded or not hasattr(self,'selected_app_char'):return
+        source=next((ch for ch in self.db.characters if ch.spr_id==self.sprite_head_shape),self.selected_app_char)
+        HeadPaletteEditor(self,self.db,source,self._set_head_palette_choice,
+                          shape=self.sprite_head_shape,palette=self.sprite_palette_source,
+                          colors=self.sprite_palette_colors)
+
+    def _set_head_palette_choice(self,shape,palette,colors,name):
+        self.sprite_head_shape=shape
+        self.sprite_palette_source=palette
+        self.sprite_palette_colors=list(colors) if colors else None
+        self.var_custom_sprite.set('')
+        self._refresh_sprite_head_choice()
+
+    def _clear_head_palette_choice(self):
+        self.sprite_head_shape=None
+        self.sprite_palette_source=None
+        self.sprite_palette_colors=None
+        self._refresh_sprite_head_choice()
+
+    def _refresh_sprite_head_choice(self):
+        if self.sprite_head_shape is None:
+            label='Coiffure 2D : comme le modèle d’apparence'
+        else:
+            source=next((ch.full_name for ch in self.db.characters if ch.spr_id==self.sprite_head_shape),f'forme {self.sprite_head_shape}')
+            suffix=' · couleurs modifiées' if self.sprite_palette_colors else f' · palette {self.sprite_palette_source}'
+            label=f'Coiffure 2D : {source}{suffix}'
+        self.lbl_sprite_head_choice.configure(text=label)
+        self._refresh_custom_2d_previews()
+
+    def _open_image_preparation(self,kind):
+        size=64 if kind=='portrait' else 32
+        path=filedialog.askopenfilename(parent=self,title=f'Choisir une grande image pour le {kind}',
+                                        filetypes=[('Images','*.png *.jpg *.jpeg *.webp *.bmp'),('Tous les fichiers','*.*')])
+        if not path:return
+        try:
+            ImagePreparationDialog(self,path,size,lambda image,name:self._accept_prepared_image(kind,image,name))
+        except (OSError,ValueError) as exc:
+            messagebox.showerror('Préparation de l’image',str(exc),parent=self)
+
+    def _accept_prepared_image(self,kind,image,source_name):
+        data=io.BytesIO()
+        image.save(data,format='PNG')
+        setattr(self,f'custom_{kind}_png',base64.b64encode(data.getvalue()).decode('ascii'))
+        setattr(self,f'custom_{kind}_source',source_name)
+        (self.var_custom_portrait if kind=='portrait' else self.var_custom_icon).set('')
+        self._refresh_prepared_note()
+        self._refresh_custom_2d_previews()
+
+    def _refresh_prepared_note(self):
+        labels=[]
+        for kind,name in (('portrait','Portrait'),('icon','Icône')):
+            if getattr(self,f'custom_{kind}_png',None):
+                source=getattr(self,f'custom_{kind}_source','')
+                labels.append(f'{name} préparé depuis {source}' if source else f'{name} préparé')
+        self.var_prepared_note.set('\n'.join(labels))
+
+    def _refresh_custom_2d_previews(self):
+        for variable,label,dimensions,kind in ((self.var_custom_portrait,self.lbl_custom_portrait,(64,64),'portrait'),
+                                               (self.var_custom_icon,self.lbl_custom_icon,(32,32),'icon')):
+            path_text=variable.get().strip()
+            photo=None
+            if path_text:
+                path=Path(path_text)
+                if not path.is_absolute():path=ROOT/path
+                try:
+                    with Image.open(path) as source:
+                        if source.size==dimensions:
+                            image=self._ds_image_preview(source.convert('RGBA')).resize((64,64),Image.Resampling.NEAREST)
+                            photo=ImageTk.PhotoImage(image,master=label)
+                except (OSError,ValueError):pass
+            elif getattr(self,f'custom_{kind}_png',None):
+                try:
+                    raw=base64.b64decode(getattr(self,f'custom_{kind}_png'),validate=True)
+                    with Image.open(io.BytesIO(raw)) as source:
+                        image=source.convert('RGBA').resize((64,64),Image.Resampling.NEAREST)
+                    photo=ImageTk.PhotoImage(image,master=label)
+                except (OSError,ValueError,binascii.Error):pass
+            if photo is None and kind=='icon':
+                photo=self._auto_head_icon_preview()
+            label.configure(image=photo if photo is not None else '',text='' if photo else 'Aucun aperçu')
+            label.image=photo
+
+    def _auto_head_icon_preview(self):
+        """Show the list icon that compilation will derive from the head."""
+        if not hasattr(self,'sprite_head_shape'):return None
+        try:
+            from character_sprite_import import icon_from_head_block
+            atlas_path=self.var_custom_sprite.get().strip()
+            if atlas_path:
+                path=Path(atlas_path)
+                if not path.is_absolute():path=ROOT/path
+                with Image.open(path) as source:
+                    atlas=self._ds_image_preview(source.convert('RGBA'))
+                cell=atlas.width//8
+                head=atlas.crop((0,0,cell,cell))
+                icon=Image.new('RGBA',(32,32))
+                icon.alpha_composite(head.resize((16,16),Image.Resampling.NEAREST),(8,8))
+            elif self.sprite_head_shape is not None:
+                key=next((k for k in (self.sprite_head_shape*100,self.sprite_head_shape*100+50)
+                          if k in self.db.pch_entries),None)
+                palette=self.db.pph_map.get(self.sprite_palette_source)
+                if key is None or palette is None:return None
+                if self.sprite_palette_colors:
+                    words=[]
+                    for color in self.sprite_palette_colors:
+                        r,g,b=(int(color[i:i+2],16) for i in (1,3,5))
+                        words.append(((r*31+127)//255)|(((g*31+127)//255)<<5)|(((b*31+127)//255)<<10))
+                    palette=palette[:2]+struct.pack('<15H',*words)
+                offset,length=self.db.pch_entries[key]
+                data=ndspy.lz10.decompress(self.db.pch_pkb[offset:offset+length])
+                icon=icon_from_head_block(data,palette)
+            else:return None
+            return ImageTk.PhotoImage(icon.resize((64,64),Image.Resampling.NEAREST),master=self.lbl_custom_icon)
+        except (OSError,ValueError,IndexError,KeyError):return None
+
+    def _refresh_custom_sprite_preview(self):
+        photo=None
+        path_text=self.var_custom_sprite.get().strip()
+        if path_text:
+            path=Path(path_text)
+            if not path.is_absolute():path=ROOT/path
+            try:
+                with Image.open(path) as source:
+                    if source.format=='PNG':
+                        image=self._ds_image_preview(source.convert('RGBA'))
+                        image.thumbnail((320,320),Image.Resampling.NEAREST)
+                        photo=ImageTk.PhotoImage(image,master=self.lbl_custom_sprite)
+            except (OSError,ValueError):pass
+        self.lbl_custom_sprite.configure(image=photo if photo is not None else '')
+        self.lbl_custom_sprite.image=photo
+        self._refresh_custom_2d_previews()
+
+    def _open_sprite_frames_viewer(self):
+        try:
+            from character_sprite_import import _frames,_layout,render_block_atlas,native_sequences
+            from sprite_frames_viewer import SpriteFramesDialog
+            shape=self.sprite_head_shape if self.sprite_head_shape is not None else self.selected_app_char.spr_id
+            key=next((number for number in (shape*100,shape*100+50) if number in self.db.pch_entries),None)
+            if key is None:raise ValueError('La tête 2D du modèle est introuvable.')
+            offset,size=self.db.pch_entries[key]
+            data=ndspy.lz10.decompress(self.db.pch_pkb[offset:offset+size])
+            frames=_frames(data)
+            cell,columns,rows=_layout(frames)
+            path_text=self.var_custom_sprite.get().strip()
+            if path_text:
+                path=Path(path_text)
+                if not path.is_absolute():path=ROOT/path
+                with Image.open(path) as source:
+                    if source.format!='PNG' or source.size!=(cell*columns,cell*rows):
+                        raise ValueError(f'Atlas PNG {cell*columns}×{cell*rows} requis pour ce modèle.')
+                    atlas=self._ds_image_preview(source.convert('RGBA'))
+            else:
+                palette_source=self.sprite_palette_source if self.sprite_palette_source is not None else self.selected_app_char.pal_id
+                palette=self.db.pph_map.get(palette_source) or self.db.pph_map.get(shape)
+                if palette is None:raise ValueError('Palette de la tête 2D introuvable.')
+                if self.sprite_palette_colors:
+                    words=[]
+                    for color in self.sprite_palette_colors:
+                        r,g,b=(int(color[i:i+2],16) for i in (1,3,5))
+                        words.append(((r*31+127)//255)|(((g*31+127)//255)<<5)|(((b*31+127)//255)<<10))
+                    palette=palette[:2]+struct.pack('<15H',*words)
+                atlas,_=render_block_atlas(data,palette)
+            SpriteFramesDialog(self,atlas,len(frames),cell,native_sequences(data))
+        except (OSError,ValueError,IndexError,KeyError) as exc:
+            messagebox.showerror('Images de la tête 2D',str(exc),parent=self)
+
+    @staticmethod
+    def _ds_image_preview(image):
+        from character_2d_import import _indexed
+        indices,palette=_indexed(image)
+        colors=bgr555_to_rgba_lut(palette)
+        result=Image.new('RGBA',image.size)
+        result.putdata([tuple(int(value) for value in colors[index]) for index in indices])
+        return result
 
     def _bubble_label(self, code: str) -> str:
         return next((lbl for c, lbl in BUBBLE_SPEAKERS if c == code), code)
@@ -3490,6 +5383,15 @@ class ModStudioApp(ctk.CTk):
         for cb in self.move_cbs:
             cb["values"] = vals
 
+    def _generate_player_stats(self):
+        role=self.var_gen_role.get().split(' - ')[0]
+        values=stat_generator.generate(role,self.var_gen_level.get(),[name for name,var in self.gen_assets.items() if var.get()])
+        for name,triple in values.items():
+            for variable,value in zip(self.stat_vars[name],triple):variable.set(value)
+        positions={'GK':'Gardien (0x20)','DF':'Défenseur (0x40)','MF':'Milieu (0x60)','FW':'Attaquant (0x80)'}
+        self.var_position.set(f'{role} - {positions[role]}')
+        self.gen_status.set('Valeurs appliquées. Relance pour une légère variation avec les mêmes choix.')
+
     def _apply_stat_preset(self, role: str):
         presets = {
             "MF": {
@@ -3547,6 +5449,51 @@ class ModStudioApp(ctk.CTk):
             self._apply_connection_preset()
 
     # --- portes supplementaires ------------------------------------------------
+    def _refresh_unified_doors(self):
+        if not hasattr(self,'unified_door_tree') or not hasattr(self,'extra_doors'):
+            return
+        rows={}
+        if self.var_direct_link.get():
+            rows['legacy']=(self.var_entry_map.get(),f'{self.var_map_door_x.get():g} / {self.var_map_door_z.get():g}')
+        for index,door in enumerate(self.extra_doors):
+            rows[f'extra:{index}']=(door['dest'],f"{door['x']:g} / {door['z']:g}")
+        for iid in self.unified_door_tree.get_children():
+            if iid not in rows:self.unified_door_tree.delete(iid)
+        for iid,values in rows.items():
+            if self.unified_door_tree.exists(iid):self.unified_door_tree.item(iid,values=values)
+            else:self.unified_door_tree.insert('','end',iid=iid,values=values)
+
+    def _new_unified_door(self):
+        self.unified_door_tree.selection_set(())
+        self._xd_clear_selection()
+        self.map_door_tabs.select(1)
+        self.var_prev_mode.set('extra')
+        self.var_map_click_mode.set('door')
+
+    def _select_unified_door(self,event=None):
+        selection=self.unified_door_tree.selection()
+        if not selection:return
+        if selection[0]=='legacy':
+            self.map_door_tabs.select(0)
+            self.var_prev_mode.set('main')
+        else:
+            index=selection[0].split(':')[1]
+            self.map_door_tabs.select(1)
+            self.tree_doors.selection_set(index)
+            self._on_extra_door_select()
+            self.var_prev_mode.set('extra')
+        self._refresh_all_map_canvases()
+
+    def _remove_unified_door(self):
+        selection=self.unified_door_tree.selection()
+        if not selection:return
+        if selection[0]=='legacy':self.var_direct_link.set(False)
+        else:
+            self.tree_doors.selection_set(selection[0].split(':')[1])
+            self._on_extra_door_del()
+        self._refresh_unified_doors()
+        self._new_unified_door()
+
     def _xd_filter_connections(self, event=None):
         if event is not None and event.keysym in ("Up", "Down", "Return", "Escape", "Tab"):
             return
@@ -3571,7 +5518,7 @@ class ModStudioApp(ctk.CTk):
     def _xd_collect(self) -> dict[str, Any] | None:
         dest = self.var_xd_dest.get().strip()
         if not re.fullmatch(r"mr\d\d[a-z]\d\d", dest):
-            messagebox.showerror("Porte supplémentaire", f"Nom de map invalide : '{dest}' (format mr07b01).")
+            messagebox.showerror("Porte", f"Nom de map invalide : '{dest}' (format mr07b01).")
             return None
         try:
             d = {
@@ -3583,7 +5530,7 @@ class ModStudioApp(ctk.CTk):
             }
             back = int(self.var_xd_back.get())
         except (tk.TclError, ValueError):
-            messagebox.showerror("Porte supplémentaire", "Une valeur numérique est invalide.")
+            messagebox.showerror("Porte", "Une valeur numérique est invalide.")
             return None
         d["back_door"] = back if back >= 0 else None
         return d
@@ -3596,11 +5543,14 @@ class ModStudioApp(ctk.CTk):
         if sel:
             self.extra_doors[int(sel[0])] = d
         elif len(self.extra_doors) >= 6:
-            messagebox.showerror("Portes", "6 portes supplémentaires maximum par map.")
+            messagebox.showerror("Portes", "6 portes maximum pour cette map.")
             return
         else:
             self.extra_doors.append(d)
         self._refresh_extra_tree()
+        index=int(sel[0]) if sel else len(self.extra_doors)-1
+        self.tree_doors.selection_set(str(index))
+        self.unified_door_tree.selection_set(f'extra:{index}')
         self._refresh_all_map_canvases()
 
     def _on_extra_door_del(self):
@@ -3631,6 +5581,8 @@ class ModStudioApp(ctk.CTk):
             self.tree_doors.insert("", "end", iid=str(i), values=(
                 i + 1, d["dest"], f"{d['x']:.1f} / {d['z']:.1f}", f"{d['lx']:.0f}×{d['lz']:.0f}",
                 f"{d['ax']:.1f} / {d['az']:.1f}", back))
+
+        self._refresh_unified_doors()
 
     def _apply_connection_preset(self):
         label = self.var_entry_connection.get()
@@ -3720,22 +5672,57 @@ class ModStudioApp(ctk.CTk):
         return None
 
     def _entry_map_view(self, name: str):
-        """(image 256 px de large, (origX, origY, scaleX, scaleZ), doors) de la map reliee."""
-        q = self._get_queued_map_item(name)
+        q=self._get_queued_map_item(name)
         if q is not None:
-            p, ox, oy, sx, sz = self._get_active_map_calibration(name)
-            return self._load_minimap_image(p, self._ds_mode_for(name)), (ox, oy, sx, sz), []
-        info = self.conn_db.get(name)
-        if not info:
-            return None, None, []
-        img = None
-        png = ROOT / "rom/export/minimaps" / f"{name}.png"
-        if png.exists():
-            try:
-                img = Image.open(png).convert("RGBA")
-            except Exception:
-                img = None
-        return img, (tuple(info["calib"]) if info.get("calib") else None), info["doors"]
+            p,ox,oy,sx,sz=self._get_active_map_calibration(name)
+            return self._load_minimap_image(p,self._ds_mode_for(name)),(ox,oy,sx,sz),[]
+        # A map being prepared may not yet exist in the ROM.
+        try:
+            selected=self.var_custom_map_slot.get()
+            if self.editing_queue_index is not None and self.pending_queue[self.editing_queue_index]['kind']=='map':
+                form_name=self.pending_queue[self.editing_queue_index]['dest_map']
+            else:
+                form_name=self._next_free_slot()[0] if selected==AUTO_SLOT else selected.split()[0]
+            path=ROOT/self.var_minimap_png.get()
+            if name==form_name and path.is_file():
+                return self._load_minimap_image(path,self._ds_mode_for(name)),tuple(float(v.get()) for v in (self.var_orig_x,self.var_orig_y,self.var_scale_x,self.var_scale_z)),[]
+        except (ValueError,KeyError,IndexError,RuntimeError):
+            pass
+        base=self.var_base_rom.get().strip()
+        stamp_path=ROOT/base if base else ROM_ORIG
+        watched=[stamp_path]
+        stamp=tuple(path.stat().st_mtime_ns if path.is_file() else 0 for path in watched)
+        key=(base,stamp,name)
+        cache=getattr(self,'_zone_preview_cache',{})
+        if key in cache:
+            return cache[key]
+        info=self.conn_db.get(name,{})
+        image=None
+        calibration=tuple(info['calib']) if info.get('calib') else None
+        try:
+            from separate_custom_map import raw_entries,plain
+            import map2d,mapmod
+            from add_map_travel_exit import fields_offset
+            rom=self._start_source()
+            if rom is not None:
+                image=map2d.decode(plain(raw_entries(rom,map2d.B)[mapmod.map_key(name)])).convert('RGBA')
+                index=rom.getFileByName('data_iz/logic/mapidx.dat')
+                area=next((struct.unpack_from('<H',index,o+8)[0] for o in range(0,len(index),12) if bytes(index[o:o+8]).split(b'\0')[0]==name.encode()),None)
+                if area is not None:
+                    scripts=raw_entries(rom,fix_test_minimap.EVE)
+                    data=plain(scripts[25040000+area])
+                    for rid,off,size,op in fix_test_minimap.records(data):
+                        if op==0x4037 and data[off+6]==8:
+                            start=fields_offset(data[off:off+size])
+                            ox,oy,sx,sz=struct.unpack_from('<4i',data,off+start+12)
+                            calibration=(ox,oy,sx/4096,sz/4096)
+        except (OSError,KeyError,ValueError,struct.error):
+            png=ROOT/'rom/export/minimaps'/f'{name}.png'
+            if png.is_file():image=Image.open(png).convert('RGBA')
+        result=(image,calibration,info.get('doors',[]))
+        self._zone_preview_cache={k:v for k,v in cache.items() if k[:2]==key[:2]}
+        self._zone_preview_cache[key]=result
+        return result
 
     def _refresh_entry_preview(self):
         cv = getattr(self, "canvas_entry", None)
@@ -3788,7 +5775,7 @@ class ModStudioApp(ctk.CTk):
         if sel_door:
             extra = f"\nPorte {sel} d'origine → {sel_door.get('dest')} (sera remplacée par ta map)"
         if extra_mode:
-            head = "PORTE SUPPLÉMENTAIRE — " + head
+            head = "ARRIVÉE — " + head
             if sel < 0:
                 extra = "\nPas de porte de retour (arrivée seulement)."
         self.lbl_entry_info.configure(
@@ -3809,6 +5796,8 @@ class ModStudioApp(ctk.CTk):
             self.var_ret_z.set(z)
 
     def _on_click_tab2_minimap(self, event):
+        if self.map_tabs.select()!=str(self.map_pages['doors']):
+            return
         try:
             mode = self.var_map_click_mode.get()
             ix, iy = self.canvas_minimap.img_xy(event)
@@ -3822,12 +5811,13 @@ class ModStudioApp(ctk.CTk):
             sz = float(self.var_scale_z.get()) or (16.0 / 3.0)
             x_3d = round((ix - ox) / sx, 2)
             z_3d = round((iy - oy) / sz, 2)
+            extra=self.var_prev_mode.get()=='extra'
             if mode == "spawn":
-                self.var_map_spawn_x.set(x_3d)
-                self.var_map_spawn_z.set(z_3d)
+                (self.var_xd_bx if extra else self.var_map_spawn_x).set(x_3d)
+                (self.var_xd_bz if extra else self.var_map_spawn_z).set(z_3d)
             elif mode == "door":
-                self.var_map_door_x.set(x_3d)
-                self.var_map_door_z.set(z_3d)
+                (self.var_xd_x if extra else self.var_map_door_x).set(x_3d)
+                (self.var_xd_z if extra else self.var_map_door_z).set(z_3d)
             elif mode == "xdoor":
                 self.var_xd_x.set(x_3d)
                 self.var_xd_z.set(z_3d)
@@ -3894,17 +5884,17 @@ class ModStudioApp(ctk.CTk):
             pass
 
     def _start_source(self):
-        """Source des occupants de map : la ROM de départ choisie, sinon l'arbre `rom/extracted` (la base du projet,
-        point de départ réel de la compilation) lu directement, sans reconstruire de ROM."""
-        base = self.var_base_rom.get().strip() if hasattr(self, "var_base_rom") else ""
-        if base:
-            path = ROOT / base
-            return ndspy.rom.NintendoDSRom.fromFile(str(path)) if path.is_file() else None
-
-        class _Tree:
-            def getFileByName(self, name):
-                return (EXTRACTED / name).read_bytes()
-        return _Tree()
+        """Source choisie ou ROM originale ; identique à la base de compilation."""
+        base=self.var_base_rom.get().strip() if hasattr(self,'var_base_rom') else ''
+        path=ROOT/base if base else ROM_ORIG
+        if not path.is_file():return None
+        stamp=path.stat()
+        key=(str(path.resolve()),stamp.st_mtime_ns,stamp.st_size)
+        cached=getattr(self,'_preview_source_cache',None)
+        if cached is None or cached[0]!=key:
+            cached=(key,ndspy.rom.NintendoDSRom.fromFile(str(path)))
+            self._preview_source_cache=cached
+        return cached[1]
 
     def _read_rom_npcs(self, map_name: str) -> list[tuple[int, int, tuple[float, float, float], float]]:
         try:
@@ -4037,10 +6027,11 @@ class ModStudioApp(ctk.CTk):
                 d_py = oy + dz * sz
                 half_w = max(6.0, (dlx * sx) / 2.0)
                 half_h = max(4.0, (float(self.var_map_door_lz.get()) * sz) / 2.0)
-                self.canvas_minimap.create_rectangle(
-                    d_px - half_w, d_py - half_h, d_px + half_w, d_py + half_h,
-                    outline="#ff8800", width=2, fill="#ff8800", stipple="gray50"
-                )
+                if self.var_direct_link.get():
+                    self.canvas_minimap.create_rectangle(
+                        d_px - half_w, d_py - half_h, d_px + half_w, d_py + half_h,
+                        outline="#ff8800", width=2, fill="#ff8800", stipple="gray50"
+                    )
 
                 # Croix rouge = Origine (0,0)
                 self.canvas_minimap.create_line(ox - 10, oy, ox + 10, oy, fill="#ff3333", width=2)
@@ -4048,13 +6039,15 @@ class ModStudioApp(ctk.CTk):
                 self.canvas_minimap.create_oval(ox - 3, oy - 3, ox + 3, oy + 3, outline="white", width=1)
 
                 # Rond vert = Point de Spawn d'arrivee dans la map
-                spx = float(self.var_map_spawn_x.get())
-                spz = float(self.var_map_spawn_z.get())
+                extra_mode=self.var_prev_mode.get()=='extra'
+                spx = float((self.var_xd_bx if extra_mode else self.var_map_spawn_x).get())
+                spz = float((self.var_xd_bz if extra_mode else self.var_map_spawn_z).get())
                 s_px = ox + spx * sx
                 s_py = oy + spz * sz
-                self.canvas_minimap.create_oval(
-                    s_px - 6, s_py - 6, s_px + 6, s_py + 6, fill="#00e676", outline="#004d26", width=2
-                )
+                if self.var_direct_link.get() or extra_mode:
+                    self.canvas_minimap.create_oval(
+                        s_px - 6, s_py - 6, s_px + 6, s_py + 6, fill="#00e676", outline="#004d26", width=2
+                    )
 
                 # Portes supplementaires : cyan numerotees ; la porte du formulaire en jaune
                 def draw_door(x, z, lx, lz, color, label):
@@ -4065,7 +6058,7 @@ class ModStudioApp(ctk.CTk):
                     self.canvas_minimap.create_text(cx, cy, text=label, fill="white", font=("Segoe UI", 8, "bold"))
                 for i, xd in enumerate(self.extra_doors, 1):
                     draw_door(xd["x"], xd["z"], xd["lx"], xd["lz"], "#00bcd4", str(i))
-                if self.var_map_click_mode.get() == "xdoor":
+                if self.var_prev_mode.get()=="extra":
                     draw_door(float(self.var_xd_x.get()), float(self.var_xd_z.get()),
                               float(self.var_xd_lx.get()), float(self.var_xd_lz.get()), "#ffd600", "+")
             except Exception:
@@ -4085,12 +6078,13 @@ class ModStudioApp(ctk.CTk):
                 self.canvas_npc_map.create_line(ox, oy - 6, ox, oy + 6, fill="#aaaaaa", width=1)
 
                 # PNJ deja dans la ROM en bleu
-                for cid, inst, (ex, ey, ez), _ in self._read_rom_npcs(tmap):
+                for cid, inst, (ex, ey, ez), facing in self._read_rom_npcs(tmap):
                     px = ox + ex * sx
                     py = oy + ez * sz
                     gone = self._removal_index(tmap, cid, inst, ex, ez) is not None
                     self.canvas_npc_map.create_oval(px - 4, py - 4, px + 4, py + 4,
                                                     fill="#777777" if gone else "#00a2ff", outline="white")
+                    draw_facing(self.canvas_npc_map,px,py,facing,sx,sz,color="#777777" if gone else "#00a2ff")
 
                 # PNJ et Joueurs en attente dans la Queue sur cette map en vert / violet
                 for q_item in self.pending_queue:
@@ -4098,6 +6092,7 @@ class ModStudioApp(ctk.CTk):
                         px = ox + q_item["x"] * sx
                         py = oy + q_item["z"] * sz
                         self.canvas_npc_map.create_oval(px - 5, py - 5, px + 5, py + 5, fill="#2ecc71", outline="white", width=1)
+                        draw_facing(self.canvas_npc_map,px,py,q_item["direction"],sx,sz,color="#2ecc71")
                     elif q_item["kind"] == "player" and q_item.get("use_custom_map") and q_item.get("custom_map") == tmap:
                         px = ox + q_item["rx"] * sx
                         py = oy + q_item["rz"] * sz
@@ -4109,6 +6104,7 @@ class ModStudioApp(ctk.CTk):
                 px = ox + nx * sx
                 py = oy + nz * sz
                 self.canvas_npc_map.create_oval(px - 6, py - 6, px + 6, py + 6, fill="#ffcc00", outline="#cc0000", width=2)
+                draw_facing(self.canvas_npc_map,px,py,self.var_npc_dir.get(),sx,sz,color="#cc0000")
             except Exception:
                 pass
 
@@ -4152,6 +6148,7 @@ class ModStudioApp(ctk.CTk):
         ("separate_custom_map", "Création de la map et de sa porte principale"),
         ("add_map_door", "Portes supplémentaires"),
         ("enable_map_encounters", "Défis de foot aléatoires"),
+        ("worldmap_destination", "Destination sur la carte de ville"),
         ("move_luca_recruitment", "Placement du joueur recruté"),
         ("add_map_npc", "Placement du PNJ"),
     )
@@ -4195,7 +6192,7 @@ class ModStudioApp(ctk.CTk):
             text=True,
             encoding="utf-8",
             errors="replace",
-            env={**os.environ, "PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1"},
+            env={**os.environ, **getattr(self,"_compile_env",{}), "PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1"},
         )
         assert proc.stdout is not None
         tail: list[str] = []
@@ -4203,6 +6200,7 @@ class ModStudioApp(ctk.CTk):
             self.log(line.rstrip())
             if line.strip():
                 tail = (tail + [line.rstrip()])[-3:]
+        proc.stdout.close()
         rc = proc.wait()
         if rc != 0:
             raise RuntimeError(

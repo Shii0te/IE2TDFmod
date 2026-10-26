@@ -1,0 +1,4 @@
+Dans Blender : Fichier > Ouvrir, puis choisir Personnage_B.blend, Personnage_S.blend.
+Visage, coiffure et gabarit sont assemblés en pose de repos. Textures intégrées au .blend.
+Armatures séparées conservées ; animation commune et réimport ROM non disponibles.
+Versions complètes absentes : aucune
