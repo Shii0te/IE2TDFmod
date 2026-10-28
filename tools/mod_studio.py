@@ -46,10 +46,13 @@ import fix_test_minimap
 import worldmap_destination
 import player_profile
 import player_package
+import player_start_state
+import player_random_encounter
 import recruitment_challenges
 import stat_generator
 from restore_hokkaido_exit import restore_stale_hokkaido_exit
 from studio_map_preview import MapPreview, calculate_calibration, draw_facing
+from player_preview_card import PlayerPreviewCard
 from ie2_text import IE2_DECODE_MAP
 from zoom_canvas import ScrollFrame, ZoomCanvas
 
@@ -231,6 +234,7 @@ class GameDatabase:
         self.locations: list[tuple[int, str]] = []
         self.location_details={}
         self.team_levels={}
+        self.encounter_maps=set()
         self.school_choices=[('Comme le modèle de recrutement',None)]
         self.moves: list[tuple[int, str]] = []
         self.fac_entries: dict[int, tuple[int, int]] = {}
@@ -383,6 +387,19 @@ class GameDatabase:
         from separate_custom_map import raw_entries,plain
         from add_map_travel_exit import fields_offset
         scene_entries=raw_entries(rom,fix_test_minimap.EVE)
+        map_index=bytes(rom.getFileByName('data_iz/logic/mapidx.dat'))
+        self.encounter_maps.clear()
+        for offset in range(0,len(map_index),12):
+            name=map_index[offset:offset+8].split(b'\0')[0]
+            area=struct.unpack_from('<H',map_index,offset+8)[0]
+            key=25040000+area
+            if not name.startswith(b'mr') or key not in scene_entries:
+                continue
+            try:
+                player_random_encounter.current_profile(plain(scene_entries[key]))
+                self.encounter_maps.add(name.decode('ascii'))
+            except (ValueError,struct.error,UnicodeDecodeError):
+                pass
         school_file=bytes(rom.getFileByName('data_iz/logic/fr/schinfo.dat'))
         school_names=[(decode_ie2_text(school_file[i:i+40]),i//48) for i in range(0,min(len(school_file),256*48),48)]
         empty_school=next((index for name,index in school_names if not name),0)
@@ -1799,12 +1816,41 @@ class ModStudioApp(ctk.CTk):
             combo.pack(fill='x')
             if var is self.var_school:self.cb_profile_school=combo
 
+        start_card=ttk.LabelFrame(recruit_left,text="Disponibilité du joueur",style="Section.TLabelframe",padding=8)
+        start_card.pack(fill="x",pady=(0,6))
+        self.var_player_start_mode=tk.StringVar(value='hillman')
+        for value,label in (
+            ('hillman','À chercher chez Hillman dès le début'),
+            ('owned','Déjà dans mon équipe au début'),
+            ('encounter','À battre dans un défi aléatoire avant de le recruter'),
+        ):
+            ttk.Radiobutton(start_card,text=label,variable=self.var_player_start_mode,value=value).pack(anchor='w',pady=2)
+        encounter_card=ttk.Frame(start_card)
+        encounter_card.pack(fill='x',pady=(6,0))
+        ttk.Label(encounter_card,text='Lieu des défis aléatoires :').grid(row=0,column=0,sticky='w')
+        self.var_encounter_map=tk.StringVar(value='')
+        self.cb_encounter_map=ttk.Combobox(encounter_card,textvariable=self.var_encounter_map,state='readonly')
+        self.cb_encounter_map.grid(row=1,column=0,columnspan=2,sticky='ew',pady=(2,5))
+        ttk.Label(encounter_card,text='Chance de rencontrer son équipe :').grid(row=2,column=0,sticky='w')
+        self.var_encounter_chance=tk.StringVar(value='10 %')
+        ttk.Combobox(encounter_card,textvariable=self.var_encounter_chance,
+                     values=('5 %','10 %','20 %','30 %','50 %'),state='readonly',width=9).grid(row=2,column=1,sticky='w',padx=6)
+        encounter_card.columnconfigure(0,weight=1)
+        self._encounter_card=encounter_card
+        def update_start_mode(*_):
+            encounter_card.pack(fill='x',pady=(6,0)) if self.var_player_start_mode.get()=='encounter' else encounter_card.pack_forget()
+        self.var_player_start_mode.trace_add('write',update_start_mode)
+        update_start_mode()
+
         f_mod = ttk.LabelFrame(
             recruit_left, text="Lieu de rencontre", style="Section.TLabelframe", padding=8
         )
         f_mod.pack(fill="x", pady=(0, 6))
         f_mod.columnconfigure(1, weight=1)
 
+        self._player_preview_job=None
+        self.player_preview=PlayerPreviewCard(appearance_right)
+        self.player_preview.pack(fill="x",pady=(0,6))
         appearance_card=ttk.LabelFrame(appearance_right,text="Apparence",style="Section.TLabelframe",padding=8)
         appearance_card.pack(fill="x")
         appearance_card.columnconfigure(0,weight=1)
@@ -1840,7 +1886,7 @@ class ModStudioApp(ctk.CTk):
         self.lbl_body_shape_note.grid(row=3,column=0,columnspan=2,sticky='w',pady=(3,4))
 
         self.var_custom_head_blend=tk.StringVar(value='')
-        self.var_custom_head_blend.trace_add('write',lambda *_:self._update_body_shape_preview_3d())
+        self.var_custom_head_blend.trace_add('write',lambda *_:(self._update_body_shape_preview_3d(),self._schedule_player_preview()))
         custom_head=ttk.LabelFrame(appearance_card,text='Tête 3D personnalisée (facultatif)',padding=6)
         custom_head.grid(row=4,column=0,columnspan=2,sticky='ew',pady=8)
         custom_head.columnconfigure(0,weight=1)
@@ -2991,6 +3037,25 @@ class ModStudioApp(ctk.CTk):
             title = q["map_title"] if q else None
         return f"{map_name} (A={a}) — {title}" if title else default
 
+    def _refresh_encounter_maps(self):
+        if not hasattr(self,'cb_encounter_map'):
+            return
+        locations={name:'Lieu du jeu' for name in self.db.encounter_maps}
+        if self.db.loaded:
+            for detail in self.db.location_details.values():
+                if detail.get('map') in self.db.encounter_maps:
+                    locations[detail['map']]=detail.get('region') or 'Lieu du jeu'
+        for item in self.pending_queue:
+            if item.get('kind')=='map' and item.get('enable_encounters',True):
+                locations[item['dest_map']]=item.get('map_title') or 'Map personnalisée'
+        labels=[f"{title} — {name}" for name,title in sorted(locations.items(),key=lambda pair:pair[1].casefold())]
+        current=self.var_encounter_map.get().rsplit(' — ',1)[-1]
+        self.cb_encounter_map.configure(values=labels)
+        if current and any(label.endswith(' — '+current) for label in labels):
+            self.var_encounter_map.set(next(label for label in labels if label.endswith(' — '+current)))
+        elif labels and not self.var_encounter_map.get():
+            self.var_encounter_map.set(labels[0])
+
     def _refresh_slot_labels(self):
         """Les libelles des slots et des connexions affichent le nom donne a chaque map en file."""
         if not hasattr(self, "cb_slot"):
@@ -3000,6 +3065,7 @@ class ModStudioApp(ctk.CTk):
         if cur_raw != AUTO_SLOT:
             self.var_custom_map_slot.set(self._slot_label(cur_raw.split()[0]))
         queued = [x["dest_map"] for x in self.pending_queue if x["kind"] == "map"]
+        self._refresh_encounter_maps()
         if hasattr(self, "cb_recruit_map"):
             self.cb_recruit_map.configure(values=queued or ["mr99i04"])
         if hasattr(self, "cb_npc_map"):
@@ -3189,6 +3255,9 @@ class ModStudioApp(ctk.CTk):
 
         return {
             "kind": "player",
+            "start_mode": self.var_player_start_mode.get(),
+            "encounter_map": self.var_encounter_map.get().rsplit(' — ',1)[-1] if self.var_player_start_mode.get()=='encounter' else None,
+            "encounter_chance": int(self.var_encounter_chance.get().split()[0]),
             "title": f"{full_name} ({short_name})",
             "target_desc": target_desc,
             "full_name": full_name,
@@ -3883,6 +3952,11 @@ class ModStudioApp(ctk.CTk):
                                           if value==saved_shape),'Comme le modèle'))
             self._refresh_player_body_preview()
             self.var_location.set(item["loc_str"])
+            self.var_player_start_mode.set(item.get('start_mode','hillman'))
+            encounter_map=item.get('encounter_map')
+            self.var_encounter_map.set(next((label for label in self.cb_encounter_map['values']
+                                             if label.endswith(' — '+str(encounter_map))),str(encounter_map or '')))
+            self.var_encounter_chance.set(f"{item.get('encounter_chance',10)} %")
             self.var_recruit_wins.set(str(item.get('challenge_count',1)))
             self.var_recruit_level.set(str(item['challenge_level']) if item.get('challenge_level') is not None else 'Comme le modèle')
             saved_rules=recruitment_challenges.rules_for_item(item)
@@ -4216,6 +4290,18 @@ class ModStudioApp(ctk.CTk):
                 else:
                     npc_counts[target_map] = npc_counts.get(target_map, 0) + 1
             elif item["kind"] == "player":
+                mode=item.get('start_mode','hillman')
+                if mode not in player_start_state.MODES:
+                    errors.append(f"Joueur {item.get('title', index)} : disponibilité de départ invalide.")
+                if mode=='encounter':
+                    encounter_map=item.get('encounter_map')
+                    allowed_maps=set(self.db.encounter_maps)
+                    allowed_maps.update(x.get('dest_map') for x in self.pending_queue
+                                        if x.get('kind')=='map' and x.get('enable_encounters',True))
+                    if encounter_map not in allowed_maps:
+                        errors.append(f"Joueur {item.get('title', index)} : choisis une map de défi présente dans le jeu ou le projet.")
+                    if item.get('encounter_chance') not in (5,10,20,30,50):
+                        errors.append(f"Joueur {item.get('title', index)} : chance de rencontre invalide.")
                 location=self.db.location_details.get(item.get('scene_id'),{})
                 try:
                     challenge_count=int(item.get('challenge_count',1))
@@ -4277,6 +4363,13 @@ class ModStudioApp(ctk.CTk):
                     player_profile.validate_values(item.get('gender'),item.get('age'),item.get('school'))
                 except ValueError as exc:
                     errors.append(f"Joueur {item.get('title', index)} : {exc}")
+        encounter_groups={}
+        for player in self.pending_queue:
+            if isinstance(player,dict) and player.get('kind')=='player' and player.get('start_mode')=='encounter':
+                encounter_groups.setdefault(player.get('encounter_map'),[]).append(player)
+        for map_name,players in encounter_groups.items():
+            if len(players)>7 or sum(int(p.get('encounter_chance',0)) for p in players if str(p.get('encounter_chance','')).isdigit())>=100:
+                errors.append(f"Défis aléatoires sur {map_name} : réduis le nombre de joueurs ou leur chance cumulée.")
         destinations={x.get('target_map') for x in self.pending_queue if x.get('kind')=='worldmap'}
         for destination in self.pending_queue:
             if destination.get('kind')=='worldmap':
@@ -4353,8 +4446,9 @@ class ModStudioApp(ctk.CTk):
 
         rom_out = ROOT / self.var_target_rom.get().strip()
         save_out = ROOT / self.var_player_save_out.get().strip()
-        roster_112_selected=self.var_roster_112.get()
         items_snapshot = json.loads(json.dumps(self.pending_queue))
+        roster_112_selected=self.var_roster_112.get() or any(
+            x.get('kind')=='player' and x.get('start_mode')=='owned' for x in items_snapshot)
         self.compiling = True
         self.btn_compile_all.configure(state="disabled", text="⏳ COMPILATION EN COURS...")
         n_players = sum(1 for x in items_snapshot if x["kind"] == "player")
@@ -4465,6 +4559,14 @@ class ModStudioApp(ctk.CTk):
                         self.log(f"⚽ [Recrutement] Rencontre {p_item['scene_id']} conservée ; conditions de recherche du modèle {add_character.SEARCH_TEMPLATE_ID}, équipe {add_character.CHALLENGE_TEAM_TEMPLATE_OVERRIDE}.")
                     add_character.SAVE_OUT = staged_save
                     add_character.apply()
+                    start_mode=p_item.get('start_mode','hillman')
+                    staged_save.write_bytes(player_start_state.configure_save(
+                        staged_save.read_bytes(),new_index,new_id,start_mode))
+                    self.log(f"🎮 [Départ] {p_item['full_name']} : " + {
+                        'hillman':'recrutable chez Hillman',
+                        'owned':'déjà dans l’équipe',
+                        'encounter':'à découvrir dans un défi aléatoire',
+                    }[start_mode])
                     team_key=add_character.challenge_commands(add_character.SEARCH_KEY_BASE+new_id)[0][0]
                     team_header=(build_data/'data_iz/logic/fr/team.pkh').read_bytes()
                     team_body=(build_data/'data_iz/logic/fr/team.pkb').read_bytes()
@@ -4819,7 +4921,17 @@ class ModStudioApp(ctk.CTk):
                 # Synchroniser eve/evet dans rom/extracted
                 if work_rom.exists():
                     rom = ndspy.rom.NintendoDSRom.fromFile(str(work_rom))
-                    if worldmap_destination.ensure_caravan_return(rom):
+                    encounter_players=[]
+                    for new_id,p_item in created_players:
+                        if p_item.get('start_mode')=='encounter':
+                            team_key=add_character.challenge_commands(add_character.SEARCH_KEY_BASE+new_id)[0][0]
+                            encounter_players.append(dict(map=p_item['encounter_map'],player_id=new_id,
+                                                          challenge_team=team_key,chance=p_item['encounter_chance']))
+                    if encounter_players:
+                        for message in player_random_encounter.apply(rom,encounter_players):
+                            self.log('🎲 [Rencontre] '+message)
+                    restored=worldmap_destination.ensure_caravan_return(rom)
+                    if restored or encounter_players:
                         rom.saveToFile(str(work_rom))
                     for rel_p in ("data_iz/script/fr/eve.pkh", "data_iz/script/fr/eve.pkb",
                                   "data_iz/script/fr/evet.pkh", "data_iz/script/fr/evet.pkb"):
@@ -4908,6 +5020,7 @@ class ModStudioApp(ctk.CTk):
         if hasattr(self,'recruit_preview'):self.recruit_preview.schedule()
         self.cb_profile_school.configure(values=[label for label,value in self.db.school_choices])
         self.cb_recruit_region.configure(values=['Tous les lieux']+sorted({detail['region'] for detail in self.db.location_details.values()},key=str.casefold))
+        self._refresh_encounter_maps()
         loc_vals = [label for _, label in self.db.locations]
         self.cb_location["values"] = loc_vals
         if loc_vals:
@@ -4968,6 +5081,7 @@ class ModStudioApp(ctk.CTk):
             note='Le corps 2D affiché utilise la silhouette choisie ; la tenue en jeu dépend de l’équipe.'
         self.lbl_body_shape_note.configure(text=note)
         if self._body_viewer is not None:self._update_body_shape_preview_3d()
+        self._schedule_player_preview()
 
     def _body_variant(self,ch:CharacterInfo)->int:
         # +0x4e n'est pas inclus dans CharacterInfo (body_id est la classe à +0x53).
@@ -5010,42 +5124,7 @@ class ModStudioApp(ctk.CTk):
     def _update_body_shape_preview_3d(self):
         if self._body_viewer is None:return
         _top,viewer,version,mode=self._body_viewer
-        ch=self.selected_app_char
-        if not 0<=ch.outfit_row<len(self.db.wear_rows):return
-        shape=player_profile.BODY_SHAPES.get(self.var_body_shape.get())
-        build,variant=shape if shape is not None else (ch.body_var,self._body_variant(ch))
-        key=self.db.wear_rows[ch.outfit_row]['model_group']*10000+build*100+variant
-        bank='pbb' if version.get()=='B' else 'psb'
-        if key not in self.db.body_model_keys[bank]:
-            viewer.clear()
-            viewer.caption.set('Ce gabarit n’existe pas pour cette tenue.')
-            return
-        if self._body_preview_catalog is None:
-            from character_assets import CharacterAssets
-            self._body_preview_catalog=CharacterAssets(ROM_ORIG)
-        if mode.get()=='Corps seul':
-            viewer.load(self._body_preview_catalog,bank,key)
-            return
-        blend_value=self.var_custom_head_blend.get().strip()
-        if blend_value:
-            blend=Path(blend_value)
-            if not blend.is_absolute():blend=ROOT/blend
-            if not blend.is_file():
-                viewer.clear()
-                viewer.caption.set('Fichier Blender introuvable : vérifie le chemin de la tête personnalisée.')
-                return
-            viewer.load_custom_assembly(self._body_preview_catalog,bank,key,blend)
-            return
-        face=struct.unpack_from('<H',self.db.unitbase,ch.index*96+0x44)[0]*100
-        face_bank='pbf' if version.get()=='B' else 'psf'
-        hair_bank='pbh' if version.get()=='B' else 'psh'
-        selection={'visage':(face_bank,face),'coiffure':(hair_bank,face),'gabarit':(bank,key)}
-        if any(piece not in self._body_preview_catalog.entries('data_iz/model/char/'+part)
-               for part,piece in selection.values()):
-            viewer.clear()
-            viewer.caption.set('Le visage ou la coiffure native manque pour ce modèle. Choisis « Corps seul ».')
-            return
-        viewer.load_assembly(self._body_preview_catalog,selection)
+        self._load_player_3d(viewer,version.get(),mode.get())
 
     def _open_head_palette_editor(self):
         if not self.db.loaded or not hasattr(self,'selected_app_char'):return
@@ -5129,9 +5208,15 @@ class ModStudioApp(ctk.CTk):
                 photo=self._auto_head_icon_preview()
             label.configure(image=photo if photo is not None else '',text='' if photo else 'Aucun aperçu')
             label.image=photo
+        self._schedule_player_preview()
 
     def _auto_head_icon_preview(self):
-        """Show the list icon that compilation will derive from the head."""
+        icon=self._auto_head_icon_image()
+        if icon is None:return None
+        return ImageTk.PhotoImage(icon.resize((64,64),Image.Resampling.NEAREST),master=self.lbl_custom_icon)
+
+    def _auto_head_icon_image(self,fallback_model=False):
+        """The list icon (PIL, 32x32) that compilation will derive from the head."""
         if not hasattr(self,'sprite_head_shape'):return None
         try:
             from character_sprite_import import icon_from_head_block
@@ -5145,10 +5230,13 @@ class ModStudioApp(ctk.CTk):
                 head=atlas.crop((0,0,cell,cell))
                 icon=Image.new('RGBA',(32,32))
                 icon.alpha_composite(head.resize((16,16),Image.Resampling.NEAREST),(8,8))
-            elif self.sprite_head_shape is not None:
-                key=next((k for k in (self.sprite_head_shape*100,self.sprite_head_shape*100+50)
-                          if k in self.db.pch_entries),None)
-                palette=self.db.pph_map.get(self.sprite_palette_source)
+            elif self.sprite_head_shape is not None or fallback_model:
+                shape=self.sprite_head_shape
+                palette_source=self.sprite_palette_source
+                if shape is None:
+                    shape,palette_source=self.selected_app_char.spr_id,self.selected_app_char.pal_id
+                key=next((k for k in (shape*100,shape*100+50) if k in self.db.pch_entries),None)
+                palette=self.db.pph_map.get(palette_source) or self.db.pph_map.get(shape)
                 if key is None or palette is None:return None
                 if self.sprite_palette_colors:
                     words=[]
@@ -5160,7 +5248,7 @@ class ModStudioApp(ctk.CTk):
                 data=ndspy.lz10.decompress(self.db.pch_pkb[offset:offset+length])
                 icon=icon_from_head_block(data,palette)
             else:return None
-            return ImageTk.PhotoImage(icon.resize((64,64),Image.Resampling.NEAREST),master=self.lbl_custom_icon)
+            return icon
         except (OSError,ValueError,IndexError,KeyError):return None
 
     def _refresh_custom_sprite_preview(self):
@@ -5180,39 +5268,142 @@ class ModStudioApp(ctk.CTk):
         self.lbl_custom_sprite.image=photo
         self._refresh_custom_2d_previews()
 
+    def _current_sprite_atlas(self):
+        """Atlas (PIL), nombre d'images, taille de case et séquences natives de la tête 2D choisie."""
+        from character_sprite_import import _frames,_layout,render_block_atlas,native_sequences
+        shape=self.sprite_head_shape if self.sprite_head_shape is not None else self.selected_app_char.spr_id
+        key=next((number for number in (shape*100,shape*100+50) if number in self.db.pch_entries),None)
+        if key is None:raise ValueError('La tête 2D du modèle est introuvable.')
+        offset,size=self.db.pch_entries[key]
+        data=ndspy.lz10.decompress(self.db.pch_pkb[offset:offset+size])
+        frames=_frames(data)
+        cell,columns,rows=_layout(frames)
+        path_text=self.var_custom_sprite.get().strip()
+        if path_text:
+            path=Path(path_text)
+            if not path.is_absolute():path=ROOT/path
+            with Image.open(path) as source:
+                if source.format!='PNG' or source.size!=(cell*columns,cell*rows):
+                    raise ValueError(f'Atlas PNG {cell*columns}×{cell*rows} requis pour ce modèle.')
+                atlas=self._ds_image_preview(source.convert('RGBA'))
+        else:
+            palette_source=self.sprite_palette_source if self.sprite_palette_source is not None else self.selected_app_char.pal_id
+            palette=self.db.pph_map.get(palette_source) or self.db.pph_map.get(shape)
+            if palette is None:raise ValueError('Palette de la tête 2D introuvable.')
+            if self.sprite_palette_colors:
+                words=[]
+                for color in self.sprite_palette_colors:
+                    r,g,b=(int(color[i:i+2],16) for i in (1,3,5))
+                    words.append(((r*31+127)//255)|(((g*31+127)//255)<<5)|(((b*31+127)//255)<<10))
+                palette=palette[:2]+struct.pack('<15H',*words)
+            atlas,_=render_block_atlas(data,palette)
+        return atlas,len(frames),cell,native_sequences(data)
+
     def _open_sprite_frames_viewer(self):
         try:
-            from character_sprite_import import _frames,_layout,render_block_atlas,native_sequences
             from sprite_frames_viewer import SpriteFramesDialog
-            shape=self.sprite_head_shape if self.sprite_head_shape is not None else self.selected_app_char.spr_id
-            key=next((number for number in (shape*100,shape*100+50) if number in self.db.pch_entries),None)
-            if key is None:raise ValueError('La tête 2D du modèle est introuvable.')
-            offset,size=self.db.pch_entries[key]
-            data=ndspy.lz10.decompress(self.db.pch_pkb[offset:offset+size])
-            frames=_frames(data)
-            cell,columns,rows=_layout(frames)
-            path_text=self.var_custom_sprite.get().strip()
+            atlas,count,cell,sequences=self._current_sprite_atlas()
+            SpriteFramesDialog(self,atlas,count,cell,sequences)
+        except (OSError,ValueError,IndexError,KeyError) as exc:
+            messagebox.showerror('Images de la tête 2D',str(exc),parent=self)
+
+    def _schedule_player_preview(self):
+        card=getattr(self,'player_preview',None)
+        if card is None or not self.db.loaded or not hasattr(self,'selected_app_char'):return
+        if self._player_preview_job is not None:
+            try:self.after_cancel(self._player_preview_job)
+            except tk.TclError:pass
+        self._player_preview_job=self.after(120,self._refresh_player_preview)
+
+    def _custom_2d_pil(self,kind):
+        """Image personnalisée (PIL RGBA) du portrait ou de l'icône, ou None."""
+        dimensions=(64,64) if kind=='portrait' else (32,32)
+        variable=self.var_custom_portrait if kind=='portrait' else self.var_custom_icon
+        path_text=variable.get().strip()
+        try:
             if path_text:
                 path=Path(path_text)
                 if not path.is_absolute():path=ROOT/path
                 with Image.open(path) as source:
-                    if source.format!='PNG' or source.size!=(cell*columns,cell*rows):
-                        raise ValueError(f'Atlas PNG {cell*columns}×{cell*rows} requis pour ce modèle.')
-                    atlas=self._ds_image_preview(source.convert('RGBA'))
-            else:
-                palette_source=self.sprite_palette_source if self.sprite_palette_source is not None else self.selected_app_char.pal_id
-                palette=self.db.pph_map.get(palette_source) or self.db.pph_map.get(shape)
-                if palette is None:raise ValueError('Palette de la tête 2D introuvable.')
-                if self.sprite_palette_colors:
-                    words=[]
-                    for color in self.sprite_palette_colors:
-                        r,g,b=(int(color[i:i+2],16) for i in (1,3,5))
-                        words.append(((r*31+127)//255)|(((g*31+127)//255)<<5)|(((b*31+127)//255)<<10))
-                    palette=palette[:2]+struct.pack('<15H',*words)
-                atlas,_=render_block_atlas(data,palette)
-            SpriteFramesDialog(self,atlas,len(frames),cell,native_sequences(data))
+                    if source.size==dimensions:return self._ds_image_preview(source.convert('RGBA'))
+            elif getattr(self,f'custom_{kind}_png',None):
+                raw=base64.b64decode(getattr(self,f'custom_{kind}_png'),validate=True)
+                with Image.open(io.BytesIO(raw)) as source:return source.convert('RGBA')
+        except (OSError,ValueError,binascii.Error):pass
+        return None
+
+    def _model_face_pil(self,ch):
+        if ch.face_key and ch.face_key in self.db.fac_entries:
+            try:
+                offset,size=self.db.fac_entries[ch.face_key]
+                return decode_face_64(ndspy.lz10.decompress(self.db.fac_pkb[offset:offset+size]))
+            except Exception:pass
+        return None
+
+    def _refresh_player_preview(self):
+        self._player_preview_job=None
+        card=self.player_preview
+        ch=self.selected_app_char
+        notes=[]
+        portrait=self._custom_2d_pil('portrait')
+        if portrait is None:
+            portrait=self._model_face_pil(ch)
+            if portrait is None:notes.append('Ce modèle n’a pas de portrait.')
+        card.set_image('portrait',portrait)
+        icon=self._custom_2d_pil('icon') or self._auto_head_icon_image(fallback_model=True)
+        card.set_image('icon',icon)
+        shape=player_profile.BODY_SHAPES.get(self.var_body_shape.get())
+        build=shape[0] if shape is not None else ch.body_var
+        look=CharacterInfo(ch.index,ch.pid,ch.full_name,ch.short_name,ch.elem,ch.face_key,
+                           ch.spr_id,ch.pal_id,ch.body_id,build,ch.has_npc_dlg,ch.outfit_row)
+        card.set_image('sprite',self.db.get_body_sprite_image(look))
+        try:
+            atlas,count,cell,sequences=self._current_sprite_atlas()
+            frames=[atlas.crop(((i%8)*cell,(i//8)*cell,(i%8+1)*cell,(i//8+1)*cell)) for i in range(count)]
+            card.set_sprite_frames(frames,sequences)
         except (OSError,ValueError,IndexError,KeyError) as exc:
-            messagebox.showerror('Images de la tête 2D',str(exc),parent=self)
+            card.clear_sprite()
+            notes.append(f'Tête animée indisponible : {exc}')
+        if card.viewer is not None:self._load_player_3d(card.viewer,'B','Personnage entier')
+        card.set_note(' '.join(notes))
+
+    def _load_player_3d(self,viewer,version_value,mode_value):
+        ch=self.selected_app_char
+        if not 0<=ch.outfit_row<len(self.db.wear_rows):return
+        shape=player_profile.BODY_SHAPES.get(self.var_body_shape.get())
+        build,variant=shape if shape is not None else (ch.body_var,self._body_variant(ch))
+        key=self.db.wear_rows[ch.outfit_row]['model_group']*10000+build*100+variant
+        bank='pbb' if version_value=='B' else 'psb'
+        if key not in self.db.body_model_keys[bank]:
+            viewer.clear()
+            viewer.caption.set('Ce gabarit n’existe pas pour cette tenue.')
+            return
+        if self._body_preview_catalog is None:
+            from character_assets import CharacterAssets
+            self._body_preview_catalog=CharacterAssets(ROM_ORIG)
+        if mode_value=='Corps seul':
+            viewer.load(self._body_preview_catalog,bank,key)
+            return
+        blend_value=self.var_custom_head_blend.get().strip()
+        if blend_value:
+            blend=Path(blend_value)
+            if not blend.is_absolute():blend=ROOT/blend
+            if not blend.is_file():
+                viewer.clear()
+                viewer.caption.set('Fichier Blender introuvable : vérifie le chemin de la tête personnalisée.')
+                return
+            viewer.load_custom_assembly(self._body_preview_catalog,bank,key,blend)
+            return
+        face=struct.unpack_from('<H',self.db.unitbase,ch.index*96+0x44)[0]*100
+        face_bank='pbf' if version_value=='B' else 'psf'
+        hair_bank='pbh' if version_value=='B' else 'psh'
+        selection={'visage':(face_bank,face),'coiffure':(hair_bank,face),'gabarit':(bank,key)}
+        if any(piece not in self._body_preview_catalog.entries('data_iz/model/char/'+part)
+               for part,piece in selection.values()):
+            viewer.clear()
+            viewer.caption.set('Le visage ou la coiffure native manque pour ce modèle. Choisis « Corps seul ».')
+            return
+        viewer.load_assembly(self._body_preview_catalog,selection)
 
     @staticmethod
     def _ds_image_preview(image):

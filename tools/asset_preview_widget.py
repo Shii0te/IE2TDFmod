@@ -20,17 +20,19 @@ class TextureSheet:
         return canvas
 
 class AssetPreview3D(ttk.Frame):
-    def __init__(self,parent):
+    def __init__(self,parent,compact=False):
         super().__init__(parent)
         self.scene=None;self.yaw=0;self.pitch=0;self.zoom=1;self.drag=None;self.future=None;self.cache=OrderedDict();self.render_job=None;self.stopped=False;self.playing=False;self.time=0
         root=Path(__file__).resolve().parents[1]/'rom/build';root.mkdir(parents=True,exist_ok=True)
         self.workspace=tempfile.TemporaryDirectory(dir=root,prefix='_tmp_asset_viewer_')
         self.executor=ThreadPoolExecutor(max_workers=1,thread_name_prefix='asset-preview')
-        self.canvas=tk.Canvas(self,width=440,height=340,bg='#202939',highlightthickness=0);self.canvas.pack(fill='both',expand=True)
+        self.canvas=tk.Canvas(self,width=260 if compact else 440,height=250 if compact else 340,bg='#202939',highlightthickness=0);self.canvas.pack(fill='both',expand=True)
         bar=ttk.Frame(self);bar.pack(fill='x',pady=3)
+        self.bar=bar
         for text,command in [('Face',lambda:self.view(0,0)),('Dos',lambda:self.view(math.pi,0)),('Côté',lambda:self.view(math.pi/2,0)),('Réinitialiser',self.reset)]:ttk.Button(bar,text=text,command=command).pack(side='left',padx=2)
         self.play=ttk.Button(bar,text='▶ Mouvement',command=self.toggle,state='disabled');self.play.pack(side='left',padx=2)
         controls=ttk.Frame(self);controls.pack(fill='x',pady=3)
+        self.controls=controls
         ttk.Label(controls,text='Vitesse').pack(side='left')
         self.speed=tk.StringVar(value='0.5')
         ttk.Combobox(controls,textvariable=self.speed,values=('0.1','0.25','0.5','1','2'),state='readonly',width=5).pack(side='left',padx=4)
@@ -41,12 +43,14 @@ class AssetPreview3D(ttk.Frame):
         self.position=tk.DoubleVar(value=0)
         self.timeline=ttk.Scale(self,from_=0,to=1,variable=self.position,command=self.scrub,state='disabled');self.timeline.pack(fill='x')
         self.clock=tk.StringVar(value='Aucun mouvement sélectionné')
-        ttk.Label(self,textvariable=self.clock).pack(anchor='w')
+        self.clock_label=ttk.Label(self,textvariable=self.clock);self.clock_label.pack(anchor='w')
         self.caption=tk.StringVar(value='Sélectionne une pièce pour la voir avant extraction.')
         ttk.Label(self,textvariable=self.caption,wraplength=450).pack(anchor='w',pady=4)
         self.canvas.bind('<ButtonPress-1>',lambda event:setattr(self,'drag',(event.x,event.y)))
         self.canvas.bind('<B1-Motion>',self.rotate);self.canvas.bind('<MouseWheel>',self.wheel)
         self.canvas.bind('<Configure>',lambda event:self.schedule_render())
+        if compact:
+            for widget in (self.bar,self.controls,self.timeline,self.clock_label):widget.pack_forget()
         self.poll_job=self.after(80,self.poll);self.tick_job=self.after(80,self.tick)
 
     def clear(self):

@@ -59,6 +59,23 @@ class UXTests(unittest.TestCase):
         finally:
             app.var_recruit_wins.set('1')
 
+    def test_player_start_mode_and_random_location_are_saved(self):
+        app=self.app
+        previous=(app.var_player_start_mode.get(),app.var_encounter_map.get(),app.var_encounter_chance.get())
+        try:
+            self.assertIn('mr02b07',app.db.encounter_maps)
+            app.var_player_start_mode.set('encounter')
+            label=next(label for label in app.cb_encounter_map['values'] if label.endswith(' — mr02b07'))
+            app.var_encounter_map.set(label)
+            app.var_encounter_chance.set('20 %')
+            item=app._collect_player_form()
+            self.assertEqual((item['start_mode'],item['encounter_map'],item['encounter_chance']),
+                             ('encounter','mr02b07',20))
+        finally:
+            app.var_player_start_mode.set(previous[0])
+            app.var_encounter_map.set(previous[1])
+            app.var_encounter_chance.set(previous[2])
+
     def test_calibration_cropped_and_offset_blender_map(self):
         ox,oy,sx,sz=calculate_calibration(-36.5997,43.0636,-24.9759,34.7716,0,0,256,192)
         self.assertAlmostEqual(ox-36.5997*sx,0)
@@ -263,6 +280,21 @@ class UXTests(unittest.TestCase):
         self.assertIsNotNone(app.worldmap_exit_preview.canvas._src)
         app._remove_unified_door()
         self.assertEqual(app.extra_doors,[])
+
+    def test_unified_player_preview_shows_portrait_icon_sprite_and_animation(self):
+        app=self.app
+        app._set_appearance_char(next(ch for ch in app.db.characters if ch.pid==979))
+        app._refresh_player_preview()
+        card=app.player_preview
+        for name in ('portrait','icon','sprite','anim'):
+            self.assertIn(name,card._photos,name)
+        self.assertGreater(len(card._frames),1)
+        self.assertTrue(card._sequences)
+        self.assertIsNotNone(card.current_sequence())
+        card.clear_sprite()
+        self.assertNotIn('anim',card._photos)
+        app._refresh_player_preview()
+        self.assertIn('anim',card._photos)
 
 
 if __name__=='__main__':

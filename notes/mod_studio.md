@@ -310,3 +310,41 @@ case est désactivée. Test technique : application sur la ROM originale,
 reconstruction, relecture et détection de la correction existante. Tests en jeu
 du correctif documentés dans `notes/roster.md` ; multijoueur et gestion d'équipe
 au-delà de 100 joueurs restent à vérifier.
+
+## Disponibilité d'un joueur : Hillman, équipe, défi aléatoire
+
+Fiche joueur > « Disponibilité du joueur » (`start_mode`, `tools/player_start_state.py`) :
+
+| Mode | Sauvegarde produite |
+|------|---------------------|
+| `hillman` (défaut) | bit A à 1, B et C à 0 : le joueur est cherchable chez Hillman |
+| `owned` | bits A, B, C à 1 et fiche ajoutée à l'équipe (le patch 112 joueurs est activé tout seul) |
+| `encounter` | bits A, B, C à 0 : le joueur est invisible tant qu'on ne l'a pas rencontré |
+
+Le mode `encounter` ajoute aussi une équipe adverse dans les défis aléatoires d'une map
+(`tools/player_random_encounter.py`, champs `encounter_map` et `encounter_chance` = 5, 10, 20, 30 ou 50 %) :
+
+- une copie de l'équipe du défi de recrutement est créée dans `team.pkb`, avec le joueur en première place
+  (les défis affichent les quatre premiers adversaires) ;
+- un nouveau profil est ajouté aux tables `rpgencountf.dat` et `rpgencountb.dat` : les équipes d'origine de la map
+  gardent leurs proportions relatives, la nouvelle prend la chance choisie, le total reste 100 ;
+- le script de la map (`25040000 + zone`) est redirigé vers ce nouveau profil ; les autres maps ne changent pas.
+  Attention : les numéros de profil des scripts commencent à **1** (la ligne du fichier est `numéro - 1`). Vérifié sur 57 lieux :
+  l'équipe de défi de chaque lieu est dans la ligne `numéro - 1` pour 35 d'entre eux, contre 5 dans la ligne `numéro`.
+  Une première version écrivait la ligne décalée : la map redirigée lisait un autre profil et Harper n'apparaissait jamais.
+
+Limites : 7 joueurs au plus par map, chances cumulées inférieures à 100 %, et la map doit déjà avoir un profil de défis
+unique et actif (un lieu du jeu comme `mr02b07`, ou une map du projet avec défis activés).
+
+Confirmé en jeu (ROM `test_harper_random_encounter_v2.nds`, Harper à 50 % sur `mr02b07`) : l'équipe apparaît dans les défis
+et le joueur devient recrutable après le défi. Le modèle 3D et le sprite de Harper restent ceux du joueur d'origine
+(normal pour ce test).
+
+## Aperçu unifié du joueur
+
+Fiche joueur > Identité & apparence : la carte « Aperçu du joueur » (`tools/player_preview_card.py`) montre côte à côte
+le portrait, l'icône, le sprite complet (tête + corps), la tête animée et le personnage 3D (tête et corps du jeu, ou tête
+Blender choisie). Elle se met à jour toute seule quand on change l'apparence, le gabarit, les images 2D, la coiffure ou la
+tête 3D. La tête animée rejoue les séquences natives (animation et vue réglables). Le sprite complet suit le gabarit choisi.
+Sans icône PNG, l'icône affichée est dérivée de la tête 2D, comme à la compilation. Tests : `test_studio_ux.py`.
+Reste à voir en jeu : la correspondance exacte entre ces images et le rendu final.
