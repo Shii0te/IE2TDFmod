@@ -348,3 +348,29 @@ Blender choisie). Elle se met à jour toute seule quand on change l'apparence, l
 tête 3D. La tête animée rejoue les séquences natives (animation et vue réglables). Le sprite complet suit le gabarit choisi.
 Sans icône PNG, l'icône affichée est dérivée de la tête 2D, comme à la compilation. Tests : `test_studio_ux.py`.
 Reste à voir en jeu : la correspondance exacte entre ces images et le rendu final.
+
+## Équipement : chaussures et gants
+
+Onglet « Équipement » (`tools/equipment_tab.py`, `tools/shoe_assets.py`, `tools/item_assets.py`, tests
+`test_shoe_assets.py`, `test_item_assets.py`) :
+
+- **Chaussures** : 76 modèles listés avec l'aperçu de la texture et le **modèle 3D avec les couleurs choisies**
+  (le catalogue d'aperçu est une copie en mémoire, rien n'est écrit). On règle les 15 couleurs (l'indice 0 est la
+  transparence) ; elles s'appliquent à tous les gabarits en versions B et S (`pbs` / `pss`).
+- **Nom et description en jeu** : les objets (`item.dat` + `item.STR`, 512 emplacements de 96 octets, 308 utilisés) sont
+  liés à un modèle par la ligne de `shoesinfo.dat` (octet +0x5A, hypothèse à confirmer). On peut renommer l'objet qui
+  utilise le modèle et réécrire sa description (3 lignes de 40 caractères au plus, nom de 24 au plus ; limites
+  prudentes, non mesurées en jeu).
+- **Ajouter une nouvelle chaussure à la base du jeu** : crée un nouveau modèle 3D (numéro libre de 80 à 99, copie du
+  modèle choisi avec les couleurs courantes), une nouvelle ligne de `shoesinfo.dat` et un nouvel objet (emplacement
+  libre à partir de 308) avec son nom et sa description. Elle n'est obtenable que lorsqu'une boutique ou un coffre la
+  donne (non géré pour l'instant).
+- **Gants** : 35 palettes de 16 couleurs (`gloveinfo.dat`), modifiables. La palette utilisée par chaque gardien ou
+  équipe reste à identifier.
+- Chaque modification est un élément « Équipement » du projet (sauvegardé dans le JSON, appliqué à la compilation
+  avant les PNJ). Modifier deux fois la même cible remplace l'élément précédent. Compilation de bout en bout vérifiée
+  (chaussure modifiée, gants et nouvelle chaussure relus dans la ROM produite).
+- **Confirmé en jeu** (2026-10-30, `test_equipement.nds`, écran d'équipement de Paul Siddon) : couleurs de
+  chaussures (modèle 3D rouge en match), couleurs de gants (`gloveinfo.dat`), nom de l'objet (« Crampons de test »),
+  description sur deux lignes, et le lien objet → modèle de chaussure via `shoesinfo.dat` (+0x5A). À tester : accents
+  dans les textes, et la création d'une chaussure (objet obtenable via une boutique).

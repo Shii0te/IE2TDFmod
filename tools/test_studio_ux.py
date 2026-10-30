@@ -297,5 +297,45 @@ class UXTests(unittest.TestCase):
         self.assertIn('anim',card._photos)
 
 
+    def test_equipment_items_validate_replace_and_apply(self):
+        import equipment_tab
+        import ndspy.rom
+        import shoe_assets
+        app=self.app
+        before=len(app.pending_queue)
+        colors=[0x18C2]+[0x001F]*15
+        item={'kind':'equipment','action':'shoe_edit','prefix':0,'model':1,'colors':colors,'title':'Chaussure 1','target_desc':'x'}
+        try:
+            app._add_equipment_item(dict(item))
+            app._add_equipment_item(dict(item,colors=[0x18C2]+[0x03E0]*15))
+            self.assertEqual(len(app.pending_queue),before+1)
+            self.assertEqual(app.pending_queue[-1]['colors'][1],0x03E0)
+            self.assertFalse([e for e in app._validate_project() if 'Équipement' in e])
+            app.pending_queue[-1]['colors']=[1,2]
+            self.assertTrue([e for e in app._validate_project() if 'Équipement' in e])
+            app.pending_queue[-1]['colors']=colors
+            app._refresh_queue_ui()
+            rom=ndspy.rom.NintendoDSRom.fromFile(str(studio.ROM_ORIG))
+            lines=equipment_tab.apply_items(rom,[app.pending_queue[-1]])
+            self.assertEqual(shoe_assets.get_palette(rom,0,1),colors)
+            self.assertTrue(lines)
+        finally:
+            del app.pending_queue[before:]
+            app._refresh_queue_ui()
+
+    def test_equipment_editor_lists_and_previews_shoes_and_gloves(self):
+        editor=self.app.equipment_editor
+        editor._ensure_loaded()
+        self.assertGreater(editor.listbox.size(),50)
+        editor.listbox.selection_set(0);editor._select()
+        self.assertEqual(len(editor.colors),16)
+        self.assertIsNotNone(editor._photo)
+        editor.kind.set('gloves');editor._fill_list()
+        self.assertEqual(editor.listbox.size(),35)
+        editor.listbox.selection_set(2);editor._select()
+        self.assertEqual(editor.current,2)
+        editor.kind.set('shoes');editor._fill_list()
+
+
 if __name__=='__main__':
     unittest.main(verbosity=2)

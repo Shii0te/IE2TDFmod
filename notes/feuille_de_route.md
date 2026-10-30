@@ -7,7 +7,7 @@ Source : les notes de `notes/fonctions_a_noter.md` (0 = inutile, 1 = pas dans le
 - [x] #12 Aperçu unifié avant/après (portrait, icône, sprite animé, 3D) – note 10
 - [ ] #3 Roster au-delà de 106 et gestion d'équipe au-delà de 100 – note 8
 - [ ] #21 Recrutement avec dialogue sur une map personnalisée – note 7
-- [ ] #14 Chaussures et gants personnalisés – note 6
+- [x] #14 Chaussures et gants personnalisés – note 6 (éditeur dans l'onglet Équipement ; couleurs, noms et descriptions confirmés en jeu ; reste à tester la création d'une chaussure, qui demande une boutique ou un coffre : #20, #43, #45)
 - [ ] #27 Prix de recrutement (`ScoutSpCode.dat`) – note 6
 - [ ] #26 Éditeur d'école / club – note 5
 - [ ] #15 Variantes de portrait (expressions) – note 4

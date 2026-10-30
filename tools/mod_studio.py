@@ -53,6 +53,7 @@ import stat_generator
 from restore_hokkaido_exit import restore_stale_hokkaido_exit
 from studio_map_preview import MapPreview, calculate_calibration, draw_facing
 from player_preview_card import PlayerPreviewCard
+import equipment_tab
 from ie2_text import IE2_DECODE_MAP
 from zoom_canvas import ScrollFrame, ZoomCanvas
 
@@ -739,7 +740,7 @@ class OutfitPicker(tk.Toplevel):
 class ImportProjectDialog(tk.Toplevel):
     """Choix des elements d'un projet a charger, et du mode : remplacer le projet courant ou y ajouter."""
 
-    KIND_LABEL = {"worldmap": "🌍 Destination", "map": "🗺️ Map", "npc": "🚶 PNJ", "npc_remove": "🗑 Retrait PNJ", "player": "⚽ Joueur"}
+    KIND_LABEL = {"worldmap": "🌍 Destination", "map": "🗺️ Map", "npc": "🚶 PNJ", "npc_remove": "🗑 Retrait PNJ", "player": "⚽ Joueur", "equipment": "🥾 Équipement"}
 
     def __init__(self, parent: tk.Widget, items: list[dict], has_current: bool, file_name: str, on_done):
         super().__init__(parent)
@@ -1479,7 +1480,7 @@ class ModStudioApp(ctk.CTk):
             font=ctk.CTkFont(family="Segoe UI", size=11, weight="bold"), text_color="#8fa4c8",
         ).pack(fill="x", padx=18, pady=(20, 10))
         self.nav_buttons: list[ctk.CTkButton] = []
-        for index, (icon, title) in enumerate((("⚙️", "Paramètres du projet"), ("⚽", "Joueur"), ("🗺️", "Map 3D"), ("🚶", "PNJ & dialogues"))):
+        for index, (icon, title) in enumerate((("⚙️", "Paramètres du projet"), ("⚽", "Joueur"), ("🗺️", "Map 3D"), ("🚶", "PNJ & dialogues"), ("🥾", "Équipement"))):
             button = ctk.CTkButton(
                 self.sidebar, text=f"{icon}   {title}", anchor="w", height=42, corner_radius=9,
                 fg_color="transparent", hover_color="#263653", text_color="#dce6f8",
@@ -1517,10 +1518,13 @@ class ModStudioApp(ctk.CTk):
         self.tab_player_outer,self.tab_player=editor_tab("Joueur")
         self.tab_map_outer,self.tab_map=editor_tab("Maps")
         self.tab_npc_outer,self.tab_npc=editor_tab("PNJ")
+        self.tab_equipment_outer,self.tab_equipment=editor_tab("Équipement")
 
         self._build_tab_player()
         self._build_tab_map()
         self._build_tab_npc()
+        self.equipment_editor=equipment_tab.EquipmentEditor(self.tab_equipment,self,ROM_ORIG)
+        self.equipment_editor.pack(fill="both",expand=True)
         self.notebook.bind("<<NotebookTabChanged>>", self._sync_nav_from_notebook)
         self._select_section(0)
 
@@ -3030,6 +3034,29 @@ class ModStudioApp(ctk.CTk):
             self.btn_queue_map.configure(text=f"Enregistrer la map")
             self.btn_queue_npc.configure(text=f"Enregistrer le PNJ")
 
+    def _asset_catalog(self):
+        if self._body_preview_catalog is None:
+            from character_assets import CharacterAssets
+            self._body_preview_catalog = CharacterAssets(ROM_ORIG)
+        return self._body_preview_catalog
+
+    def _add_equipment_item(self, item: dict):
+        """Ajoute un élément d'équipement ; remplace celui en cours d'édition ou celui qui vise la même cible."""
+        def target(x):
+            return (x.get("action"), x.get("prefix"), x.get("model"), x.get("index")) if x.get("action") != "shoe_new" else None
+        editing = self.editing_queue_index
+        if editing is not None and self.pending_queue[editing].get("kind") == "equipment":
+            self.pending_queue[editing] = item
+        else:
+            same = next((i for i, x in enumerate(self.pending_queue)
+                         if x.get("kind") == "equipment" and target(x) is not None and target(x) == target(item)), None)
+            if same is None:
+                self.pending_queue.append(item)
+            else:
+                self.pending_queue[same] = item
+        self._set_editing_mode(None)
+        self._refresh_queue_ui()
+
     def _slot_label(self, map_name: str, title: str | None = None) -> str:
         _, a, default = next(x for x in CUSTOM_MAP_SLOTS if x[0] == map_name)
         if title is None:
@@ -3120,6 +3147,7 @@ class ModStudioApp(ctk.CTk):
             "npc": ("group:npcs", "🚶 PNJ sans map du projet"),
             "worldmap": ("group:worldmap", "🌍 Destinations sur les cartes des villes"),
             "npc_remove": ("group:npcrm", "🗑 Retraits de PNJ sans map du projet"),
+            "equipment": ("group:equipment", "🥾 Chaussures et gants"),
         }
         for idx, item in enumerate(self.pending_queue):
             kind = item["kind"]
@@ -3132,8 +3160,8 @@ class ModStudioApp(ctk.CTk):
                 if not self.tree_queue.exists(group_iid):
                     self.tree_queue.insert("project", "end", iid=group_iid, text=group_text, open=True)
                 parent = group_iid
-            icon = {"npc": "🚶", "npc_remove": "🗑", "worldmap": "🌍"}.get(kind, "⚽")
-            label = {"npc": "PNJ", "npc_remove": "Retrait PNJ", "worldmap": "Destination"}.get(kind, "Joueur")
+            icon = {"npc": "🚶", "npc_remove": "🗑", "worldmap": "🌍", "equipment": "🥾"}.get(kind, "⚽")
+            label = {"npc": "PNJ", "npc_remove": "Retrait PNJ", "worldmap": "Destination", "equipment": "Équipement"}.get(kind, "Joueur")
             self.tree_queue.insert(parent, "end", iid=f"item:{idx}", text=f"{icon} {item['title']}", tags=(kind,),
                                    values=(label, "", item["target_desc"]))
 
@@ -3153,11 +3181,13 @@ class ModStudioApp(ctk.CTk):
         players = [x for x in self.pending_queue if x.get("kind") == "player"]
         npcs = [x for x in self.pending_queue if x.get("kind") == "npc"]
         destinations = sum(x.get("kind") == "worldmap" for x in self.pending_queue)
+        gear = sum(x.get("kind") == "equipment" for x in self.pending_queue)
         doors = sum(int(x.get("direct_link",True)) + len(x.get("extra_doors", [])) for x in maps)
         errors = self._validate_project() if self.pending_queue else []
         summary = (
             f"{len(maps)} map(s) • {doors} porte(s) • "
             f"{len(npcs)} PNJ • {len(players)} joueur(s) • {destinations} destination(s)"
+            + (f" • {gear} équipement(s)" if gear else "")
         )
         if not self.pending_queue:
             self.lbl_project_health.configure(
@@ -3902,7 +3932,10 @@ class ModStudioApp(ctk.CTk):
         item = self.pending_queue[idx]
         self._set_editing_mode(idx)
 
-        if item["kind"] == "worldmap":
+        if item["kind"] == "equipment":
+            self.notebook.select(self.tab_equipment_outer)
+            self.equipment_editor.load_item(item)
+        elif item["kind"] == "worldmap":
             self.notebook.select(self.tab_map_outer)
             self.map_tabs.select(self.map_pages['worldmap'])
             self.worldmap_extra_exits=json.loads(json.dumps(worldmap_destination.configured_exits(item)))
@@ -4242,13 +4275,16 @@ class ModStudioApp(ctk.CTk):
         errors: list[str] = []
         map_names: set[str] = set()
         npc_counts: dict[str, int] = {}
-        valid_kinds = {"map", "player", "npc", "npc_remove", "worldmap"}
+        valid_kinds = {"map", "player", "npc", "npc_remove", "worldmap", "equipment"}
         for index, item in enumerate(self.pending_queue, 1):
             if not isinstance(item, dict) or item.get("kind") not in valid_kinds:
                 errors.append(f"Élément {index} : type absent ou inconnu.")
                 continue
             if not item.get("title"):
                 errors.append(f"Élément {index} : titre absent.")
+            if item["kind"] == "equipment":
+                errors.extend(f"Équipement {index} : {message}." for message in equipment_tab.validate(item))
+                continue
             if item["kind"] == "map":
                 name = item.get("dest_map", "")
                 entry=item.get('entry_map','mr10b05')
@@ -4458,6 +4494,8 @@ class ModStudioApp(ctk.CTk):
                            and ((x.get("use_custom_map") and x.get("custom_map"))
                                 or int(x.get('challenge_count',1))>1))
         if not any(x["kind"] == "map" for x in items_snapshot):
+            total_steps += 1
+        if any(x["kind"] == "equipment" for x in items_snapshot):
             total_steps += 1
         for x in items_snapshot:
             if x["kind"] == "map":
@@ -4838,6 +4876,15 @@ class ModStudioApp(ctk.CTk):
                                        "--map", rmap, "--specs-json", str(specs_file)])
                     finally:
                         specs_file.unlink(missing_ok=True)
+
+                # 3c. Chaussures et gants
+                equipment_items = [x for x in items_snapshot if x["kind"] == "equipment"]
+                if equipment_items:
+                    rom_tmp = ndspy.rom.NintendoDSRom.fromFile(str(work_rom))
+                    for line in equipment_tab.apply_items(rom_tmp, equipment_items):
+                        self.log(f"🥾 [Équipement] {line}")
+                    rom_tmp.saveToFile(str(work_rom))
+                    self._progress_tick()
 
                 # 4. Placer tous les PNJ en attente avec attribution automatique de variante unique (1..99)
                 used_variants_per_char: dict[int, int] = {}

@@ -22,7 +22,7 @@ class TextureSheet:
 class AssetPreview3D(ttk.Frame):
     def __init__(self,parent,compact=False):
         super().__init__(parent)
-        self.scene=None;self.yaw=0;self.pitch=0;self.zoom=1;self.drag=None;self.future=None;self.cache=OrderedDict();self.render_job=None;self.stopped=False;self.playing=False;self.time=0
+        self.default_zoom=1.7 if compact else 1;self.scene=None;self.yaw=0;self.pitch=0;self.zoom=self.default_zoom;self.drag=None;self.future=None;self.cache=OrderedDict();self.render_job=None;self.stopped=False;self.playing=False;self.time=0
         root=Path(__file__).resolve().parents[1]/'rom/build';root.mkdir(parents=True,exist_ok=True)
         self.workspace=tempfile.TemporaryDirectory(dir=root,prefix='_tmp_asset_viewer_')
         self.executor=ThreadPoolExecutor(max_workers=1,thread_name_prefix='asset-preview')
@@ -149,7 +149,7 @@ class AssetPreview3D(ttk.Frame):
     def step(self,seconds):
         if self.scene and self.scene.duration:self.scrub(max(0,self.time+seconds))
     def reset(self):
-        self.yaw=0;self.pitch=0;self.zoom=1;self.time=0;self.last_tick=time.monotonic();self.update_clock();self.schedule_render()
+        self.yaw=0;self.pitch=0;self.zoom=self.default_zoom;self.time=0;self.last_tick=time.monotonic();self.update_clock();self.schedule_render()
     def view(self,yaw,pitch):self.yaw=yaw;self.pitch=pitch;self.schedule_render()
     def rotate(self,event):
         if self.drag:

@@ -695,3 +695,35 @@ le portrait, l'icône, l'atlas 2D et le fichier Blender utilisés par ce joueur.
 ajoute la fiche au projet courant. Les images préparées intégrées à la fiche
 sont également conservées. Une map de recrutement personnalisée reste une
 dépendance du projet et doit être importée séparément.
+
+## Chaussures et gants (analyse des tables, non testée en jeu)
+
+- `shoesinfo.dat` (640 octets) : 80 lignes de 8 octets = numéro de modèle de chaussure (octet +1, 0 à 79, quelques
+  permutations autour de 15 à 28) puis deux couleurs BGR555. Sur 79 lignes sur 80 les deux couleurs sont identiques
+  (`0x1D4E`, `0x4547`) : la table ne fait donc varier que le modèle, pas la teinte.
+- `palshoes.dat` (92 octets) : 23 paires de couleurs, presque toutes les mêmes `0x1D4E` / `0x4547`.
+- `gloveinfo.dat` (1120 octets) : 35 palettes de 16 couleurs BGR555 distinctes (32 octets chacune).
+- `palglove.dat` (24 octets) : 12 couleurs, probablement une palette de base commune.
+- Lien avec un personnage : inconnu. Les champs de `wearset.dat` (12 octets par ligne) ne sont décodés que pour le
+  groupe de corps (octet +8) ; l'octet qui désignerait les chaussures ou les gants n'est pas identifié.
+  Conséquence : un éditeur de chaussures et de gants demande d'abord de retrouver ce lien (comparer des lignes de
+  `wearset.dat` ayant des chaussures ou des gants différents en jeu), puis un test en jeu.
+
+Test en jeu (ROM `rom/build/test_chaussures_gants.nds`, 2026-10-30) : toutes les couleurs de `gloveinfo.dat` et
+`palglove.dat` passées en magenta → les gants du gardien changent de couleur (**confirmé**). Les deux couleurs de
+`shoesinfo.dat` / `palshoes.dat` passées en rouge et jaune → les chaussures ne changent pas : leur couleur vient des
+textures (BTX0), pas de ces tables. Reste à trouver quelle palette de gants (parmi 35) est utilisée par quelle ligne
+de tenue ou quelle équipe.
+
+Vérification (2026-10-30) : chaque modèle de chaussure (`pbs`/`pss`, 226 modèles chacun) contient sa propre texture
+`shoes00` 16×16 en 16 couleurs avec sa palette `shoes00_pl`. Les deux couleurs de `shoesinfo.dat` ne correspondent à
+aucune couleur de ces palettes. ROM de test `rom/build/test_chaussures_texture.nds` : palettes de toutes les chaussures
+passées en dégradé de rouge (indice 0 conservé). À confirmer en jeu.
+
+**Confirmé en jeu** (`test_chaussures_texture.nds`, 2026-10-30) : toutes les chaussures passent en rouge quand on
+change la palette `shoes00_pl` de la texture dans `pbs`/`pss` → la couleur des chaussures est bien dans ces modèles.
+
+Code (overlay 15) : `0x021361A8` forme le nom `p%cs%02d%02d%02d.nsbmd` avec la ligne d'indice *n* de `shoesinfo.dat`
+(octets +0 et +1 de la ligne de 8 octets) puis `unitbase[0x54]`. Cet indice *n* vient de l'appelant `0x02148C70` :
+valeur fixe `0x17` (23) dans un cas, sinon un demi-mot à +0x2A d'un enregistrement retrouvé par `0x02077BA4`
+(non identifié). Pour un éditeur par joueur, il reste à identifier cet enregistrement.
